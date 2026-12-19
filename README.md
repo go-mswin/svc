@@ -39,9 +39,11 @@ Specifically unverified:
 - that a handler that errors or panics is restarted: the package sets the
   failure-actions-on-non-crash-failures flag, which Microsoft documents as taking
   effect the next time the system is started, so on a freshly installed
-  service a handler that returns an error may not be restarted until Windows has
-  been rebooted (crashes are covered by the recovery actions themselves); the
-  restart itself was not seen;
+  service a handler that returns an error or panics may not be restarted until
+  Windows has been rebooted (a handler panic is recovered and reported as exit
+  code 1, so it needs the flag; only a process death, such as a panic in another
+  goroutine, is covered by the recovery actions without it); the restart itself
+  was not seen;
 - `SetServiceObjectSecurity` (called through a lazy `advapi32` proc, since
   x/sys has no wrapper) and `ChangeServiceConfig2` level 6 (required
   privileges, same reason);
@@ -69,7 +71,10 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
 
 - Account: the virtual account `NT SERVICE\<Name>`. `LocalSystem` only by
   naming it explicitly.
-- Recovery: restart after 5 s, restart after 30 s, then nothing; reset period 24 h.
+- Recovery: restart after 5 s, restart after 30 s, then nothing; reset period
+  24 h. For a handler that returns an error or panics, the restart waits for
+  the next system start on a freshly installed service (see the flag under
+  "Specifically unverified" above).
 - DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
   nobody else). An SDDL that would lock out both is refused. No option grants
   SCM rights to a non-administrator: an Allow ACE giving any other SID
@@ -78,11 +83,14 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   refused, because such a right is a path to LocalSystem or removes the service.
   Read rights stay allowed. SERVICE_START, SERVICE_PAUSE_CONTINUE and
   SERVICE_USER_DEFINED_CONTROL are not refused when spelled directly (they are
-  refused through GX/FX, which also carry STOP). Administrators and SYSTEM must
-  keep, after generic mapping and possibly across several effective (not
-  inherit-only) Allow ACEs, at least WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG,
-  SERVICE_STOP and SERVICE_QUERY_STATUS. A Deny ACE placed before they have
-  gained all of them is refused (a safe, conservative rule).
+  refused through GX/FX, which also carry STOP). Administrators and SYSTEM are
+  counted together: the rights they hold, after generic mapping and possibly
+  across several effective (not inherit-only) Allow ACEs, must add up to at
+  least WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG,
+  SERVICE_STOP and SERVICE_QUERY_STATUS. SYSTEM alone is enough, and then an
+  elevated administrator's `Uninstall` (which asks for DELETE) is denied: that
+  is the caller's explicit choice. A Deny ACE placed before all of them are
+  granted is refused (a safe, conservative rule).
 - Stop semantics: after a requested stop the SCM is always told exit code 0
   (so recovery never restarts a service the operator stopped) and `Run` still
   returns the handler's error, except `nil` or a bare `context.Canceled`. An
@@ -117,7 +125,7 @@ corrected.
 |---|---|
 | `IsWindowsService` + Ctrl+C mode | `Run` |
 | exit code 1 on start failure | handler returned error |
-| install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.AccountLocalSystem}` with default recovery |
+| install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.AccountLocalSystem}` with default recovery (restart of an erroring handler may wait for a reboot, see above) |
 | uninstall: stop, poll 300 ms up to 20 s, tolerate not-active, delete | `Uninstall(name, 20*time.Second)` |
 | log rotation past 10 MB | out of scope; stays in the application |
 

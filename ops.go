@@ -147,6 +147,25 @@ func Install(c Config) error {
 	return nil
 }
 
+// registerSource registers an event source in three steps: create its registry
+// key (reporting whether it already existed), write its values, and, if that
+// fails, remove the key. A key that already existed is never written to nor
+// removed: the call fails and leaves it intact. A key this call created is
+// removed again when a value write fails, so no orphan stays behind.
+func registerSource(create func() (existed bool, err error), write, remove func() error) error {
+	existed, err := create()
+	if err != nil {
+		return err
+	}
+	if existed {
+		return errors.New("svc: event source already registered")
+	}
+	if err := write(); err != nil {
+		return errors.Join(err, remove())
+	}
+	return nil
+}
+
 func hasRestart(actions []RecoveryAction) bool {
 	for _, a := range actions {
 		if a.Type == ActionRestart {

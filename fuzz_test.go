@@ -37,6 +37,10 @@ func FuzzValidateExe(f *testing.F) {
 			strings.Contains(s, `\..\`) || strings.Contains(s, `\\`) || !strings.HasSuffix(strings.ToLower(s), ".exe") {
 			t.Fatalf("accepted %q", s)
 		}
+		// No environment expansion, no alternate data stream, no bound overrun.
+		if strings.Contains(s, "%") || strings.Contains(s[2:], ":") || len(s) > maxExe {
+			t.Fatalf("accepted %q", s)
+		}
 	})
 }
 
@@ -53,6 +57,10 @@ func FuzzValidateSDDL(f *testing.F) {
 			strings.Contains(s, "G:") || !(strings.Contains(s, ";BA)") || strings.Contains(s, ";SY)") ||
 			strings.Contains(s, ";S-1-5-18)") || strings.Contains(s, ";S-1-5-32-544)")) {
 			t.Fatalf("accepted %q", s)
+		}
+		// A Deny ACE first can lock the administrators out: refused.
+		if i := strings.Index(s, "("); i >= 0 && strings.HasPrefix(s[i:], "(D;") {
+			t.Fatalf("accepted a leading Deny: %q", s)
 		}
 	})
 }
@@ -82,7 +90,7 @@ func FuzzValidateArgs(f *testing.F) {
 		if ValidateArgs([]string{a, b}) != nil {
 			return
 		}
-		if strings.ContainsRune(a+b, 0) || len(a)+len(b) > maxArgsBytes {
+		if strings.ContainsRune(a+b, 0) || strings.Contains(a+b, "%") || len(a)+len(b) > maxArgsBytes {
 			t.Fatalf("accepted %q %q", a, b)
 		}
 	})

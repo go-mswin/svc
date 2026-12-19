@@ -76,4 +76,26 @@ func TestWindowsAdapter(t *testing.T) {
 	if exit {
 		t.Error("shutdown must end cleanly")
 	}
+	// A handler error (or panic) after a requested stop is still reported as
+	// exit code 0, so that recovery never restarts a service the operator
+	// stopped; Run returns the error, not the SCM exit code.
+	failing := func(ctx context.Context, ready func()) error {
+		ready()
+		<-ctx.Done()
+		return errBoom
+	}
+	for _, c := range []svc.Cmd{svc.Stop, svc.Shutdown} {
+		exit, code, _ = run(failing, c)
+		if exit || code != 0 {
+			t.Errorf("error after stop %v: %v %d", c, exit, code)
+		}
+	}
+	exit, code, _ = run(func(ctx context.Context, ready func()) error {
+		ready()
+		<-ctx.Done()
+		panic("boom")
+	}, svc.Stop)
+	if exit || code != 0 {
+		t.Errorf("panic after stop: %v %d", exit, code)
+	}
 }

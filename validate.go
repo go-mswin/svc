@@ -298,7 +298,7 @@ func rightsMask(s string) (uint32, bool) {
 // also refuses a DACL whose effective Allow ACEs (not inherit-only) for
 // Administrators (BA) and SYSTEM (SY) do not add up, after generic mapping, to
 // at least WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG, SERVICE_STOP and
-// SERVICE_QUERY_STATUS, or that puts a Deny ACE before the first of them, which
+// SERVICE_QUERY_STATUS, or that puts a Deny ACE before all of them are granted, which
 // could lock every administrator out, and any Allow ACE that grants
 // SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (directly or
 // through a generic right) to another SID: no option hands SCM rights to a
