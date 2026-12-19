@@ -116,7 +116,7 @@ func Install(c Config) error {
 	steps := []step{
 		{"set recovery actions", func() error { return h.SetRecovery(s.Actions, s.ResetPeriod) }},
 	}
-	if hasRestart(s.Actions) {
+	if hasRestart(s.Actions) && !s.CrashOnly {
 		// Without the flag the SCM restarts only a process that dies without
 		// reporting SERVICE_STOPPED; a handler error ends in SERVICE_STOPPED
 		// with a non-zero exit code.

@@ -162,6 +162,15 @@ func TestInstallSetsNonCrashFlag(t *testing.T) {
 	if contains(fs.calls, "SetRecoveryOnNonCrash") {
 		t.Errorf("flag set without a restart action: %v", fs.calls)
 	}
+	_, fs = install(t)
+	c = goodConfig()
+	c.Recovery = Recovery{CrashOnly: true}
+	if err := Install(c); err != nil {
+		t.Fatal(err)
+	}
+	if fs.nonCrash || contains(fs.calls, "SetRecoveryOnNonCrash") {
+		t.Errorf("flag set despite CrashOnly: %v", fs.calls)
+	}
 }
 
 func contains(l []string, s string) bool {

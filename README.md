@@ -56,6 +56,7 @@ Treat v0.x as unproven until a Windows run is recorded here.
 | Function | Purpose |
 |---|---|
 | `Run(name, Handler)` | Run under the SCM; console mode (Ctrl+C) when not a service. |
+| `IsService()` | Whether the process runs under the SCM (what `Run` decides on); false off Windows. |
 | `Install(Config)` | Create the service, recovery, DACL, event source, privileges; roll back on failure. |
 | `Uninstall(name, timeout)` | Stop, poll every 300 ms, tolerate "not active", delete. |
 | `Start(name, args...)`, `Stop(name, timeout)` | Control. |
@@ -74,7 +75,12 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
 - Recovery: restart after 5 s, restart after 30 s, then nothing; reset period
   24 h. For a handler that returns an error or panics, the restart waits for
   the next system start on a freshly installed service (see the flag under
-  "Specifically unverified" above).
+  "Specifically unverified" above). `Recovery{CrashOnly: true}` opts out of
+  restarts on a non-crash failure: `Install` then leaves
+  SERVICE_FAILURE_ACTIONS_FLAG unset, so the actions run only when the process
+  dies without reporting SERVICE_STOPPED. A handler error or a recovered panic
+  then never restarts the service. It is refused with `ErrInvalid` together
+  with `Disabled` or without a restart action.
 - DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
   nobody else). An SDDL that would lock out both is refused. No option lets a
   non-administrator reconfigure, stop, delete or take over the service: an
@@ -126,7 +132,8 @@ corrected.
 
 | claimward-helper | svc |
 |---|---|
-| `IsWindowsService` + Ctrl+C mode | `Run` |
+| `IsWindowsService` | `IsService` |
+| Ctrl+C mode | `Run` |
 | exit code 1 on start failure | handler returned error |
 | install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.AccountLocalSystem}` with default recovery (restart of an erroring handler may wait for a reboot, see above) |
 | uninstall: stop, poll 300 ms up to 20 s, tolerate not-active, delete | `Uninstall(name, 20*time.Second)` |

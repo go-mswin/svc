@@ -148,6 +148,16 @@ type Recovery struct {
 	Actions     []RecoveryAction
 	ResetPeriod time.Duration // 0: 24 h
 	Disabled    bool          // no recovery actions at all
+
+	// CrashOnly restarts the service only when its process dies without
+	// reporting SERVICE_STOPPED: Install then leaves the failure actions flag
+	// (SERVICE_FAILURE_ACTIONS_FLAG, fFailureActionsOnNonCrashFailures) unset.
+	// A handler that returns an error, or panics and is recovered, ends in
+	// SERVICE_STOPPED with exit code 1 and is then never restarted. The zero
+	// value sets the flag, which Microsoft documents as taking effect the next
+	// time the system is started. Refused with ErrInvalid together with
+	// Disabled, or when no action restarts the service.
+	CrashOnly bool
 }
 
 // DefaultSDDL is the default DACL of the service object: Administrators and
@@ -174,6 +184,13 @@ type Config struct {
 	// accepted). Empty: DefaultSDDL.
 	SDDL string
 }
+
+// IsService reports whether the process runs under the Service Control
+// Manager, which is what Run uses to choose between the service dispatcher and
+// console mode. On Windows it is golang.org/x/sys/windows/svc.IsWindowsService
+// (the parent process has session ID zero and is called "services"); elsewhere
+// it is false with a nil error, so Run always runs in console mode.
+func IsService() (bool, error) { return isService() }
 
 // Run runs the service name. Under the Service Control Manager it reports the
 // state transitions and cancels the handler's context on Stop and Shutdown;

@@ -236,6 +236,18 @@ func TestRunRefuses(t *testing.T) {
 	}
 }
 
+func TestIsServiceExported(t *testing.T) {
+	withRunSeams(t)
+	isService = func() (bool, error) { return true, errBoom }
+	if ok, err := IsService(); !ok || !errors.Is(err, errBoom) {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	isService = func() (bool, error) { return false, nil }
+	if ok, err := IsService(); ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+}
+
 func TestRunUnderSCM(t *testing.T) {
 	withRunSeams(t)
 	isService = func() (bool, error) { return true, nil }

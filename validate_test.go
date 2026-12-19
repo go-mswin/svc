@@ -288,15 +288,20 @@ func TestRecoveryResolve(t *testing.T) {
 	if in[0].Delay != time.Second {
 		t.Error("resolve aliases the caller's slice")
 	}
+	if a, _, err = (Recovery{CrashOnly: true}).resolve(); err != nil || len(a) != 3 {
+		t.Errorf("crash-only default: %v %v", a, err)
+	}
 	for name, r := range map[string]Recovery{
-		"negative reset": {ResetPeriod: -1},
-		"subsecond":      {ResetPeriod: time.Millisecond},
-		"huge reset":     {ResetPeriod: 366 * 24 * time.Hour},
-		"disabled+acts":  {Disabled: true, Actions: in},
-		"too many":       {Actions: make([]RecoveryAction, 9)},
-		"reboot":         {Actions: []RecoveryAction{{Type: ActionType(7)}}},
-		"negative delay": {Actions: []RecoveryAction{{Type: ActionRestart, Delay: -1}}},
-		"huge delay":     {Actions: []RecoveryAction{{Type: ActionRestart, Delay: 25 * time.Hour}}},
+		"negative reset":  {ResetPeriod: -1},
+		"subsecond":       {ResetPeriod: time.Millisecond},
+		"huge reset":      {ResetPeriod: 366 * 24 * time.Hour},
+		"disabled+acts":   {Disabled: true, Actions: in},
+		"disabled+crash":  {Disabled: true, CrashOnly: true},
+		"crash+norestart": {CrashOnly: true, Actions: []RecoveryAction{{Type: ActionNone}}},
+		"too many":        {Actions: make([]RecoveryAction, 9)},
+		"reboot":          {Actions: []RecoveryAction{{Type: ActionType(7)}}},
+		"negative delay":  {Actions: []RecoveryAction{{Type: ActionRestart, Delay: -1}}},
+		"huge delay":      {Actions: []RecoveryAction{{Type: ActionRestart, Delay: 25 * time.Hour}}},
 	} {
 		_, _, err := r.resolve()
 		refused(t, name, err)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.2.0
+
+- New `IsService() (bool, error)`: the test `Run` uses (x/sys
+  `svc.IsWindowsService`); false, nil off Windows.
+- New `Recovery.CrashOnly`: `Install` leaves the non-crash failure-actions flag
+  unset, so a handler error or recovered panic never restarts the service.
+  Refused with `ErrInvalid` with `Disabled` or without a restart action. The
+  zero value keeps the v0.1.1 behaviour.
+- Corrected the `ValidateSDDL` doc comment about SCM rights.
+
 ## v0.1.1
 
 - The event source created by `Install` is removed again when a later value
