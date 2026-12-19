@@ -69,7 +69,9 @@ Treat v0.x as unproven until a Windows run is recorded here.
 | `NewEventLogHandler(source, opts)` | A `slog.Handler` writing to the Windows event log. |
 | `ValidateName/Exe/Args/Privileges/SDDL` | The validators, exported and fuzzed. |
 
-Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
+Off Windows the management calls and `NewEventLogHandler` return
+`ErrUnsupported`, `IsService` returns false and `Run` works in console mode; the
+validators work everywhere. Errors are sentinels
 (`ErrNotInstalled`, `ErrExists`, `ErrNotRunning`, `ErrAccessDenied`,
 `ErrTimeout`, `ErrInvalid`) usable with `errors.Is`.
 
