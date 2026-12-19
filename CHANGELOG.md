@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- README: 1062 is mapped too (to `ErrNotRunning`); 1052 depends on whether the
+  service accepts stop, not on START_PENDING itself; event-source creation on
+  the real EventLog key is listed as unverified. No code change.
+
 ## v0.2.0
 
 - New `IsService() (bool, error)`: the test `Run` uses (x/sys
@@ -11,7 +15,7 @@
   Refused with `ErrInvalid` with `Disabled` or without a restart action. The
   zero value keeps the v0.1.1 behaviour.
 - Corrected the `ValidateSDDL` doc comment about SCM rights.
-- `Install` adopts an existing event source whose values are exactly what it
+- `Install` adopts an existing event source whose values, as read, match what it
   writes (an orphan of `sc.exe delete` or a half-done `Uninstall`); any
   difference is refused and the source left untouched; a rollback removes only
   a source this call created. `Uninstall` of a missing service still fails and
