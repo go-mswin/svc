@@ -152,13 +152,18 @@ func Install(c Config) error {
 // fails, remove the key. A key that already existed is never written to nor
 // removed: the call fails and leaves it intact. A key this call created is
 // removed again when a value write fails, so no orphan stays behind.
-func registerSource(create func() (existed bool, err error), write, remove func() error) error {
+//
+// Known residual window: if a value write fails and, in that instant, another
+// administrator process deletes and recreates the key or adds values to it, the
+// rollback removes the key by name, including what that process wrote. Two rare
+// events at once; not guarded.
+func registerSource(name string, create func() (existed bool, err error), write, remove func() error) error {
 	existed, err := create()
 	if err != nil {
 		return err
 	}
 	if existed {
-		return errors.New("svc: event source already registered")
+		return fmt.Errorf("svc: event source %q already registered", name)
 	}
 	if err := write(); err != nil {
 		return errors.Join(err, remove())

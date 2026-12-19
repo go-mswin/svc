@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -318,7 +319,7 @@ func TestMapCode(t *testing.T) {
 func TestRegisterSource(t *testing.T) {
 	errCreate, errWrite, errRemove := errors.New("create"), errors.New("write"), errors.New("remove")
 	run := func(existed bool, cErr, wErr, rErr error) (err error, calls []string) {
-		err = registerSource(
+		err = registerSource("src1",
 			func() (bool, error) { calls = append(calls, "create"); return existed, cErr },
 			func() error { calls = append(calls, "write"); return wErr },
 			func() error { calls = append(calls, "remove"); return rErr },
@@ -339,7 +340,7 @@ func TestRegisterSource(t *testing.T) {
 		t.Errorf("write failure, clean remove: %v %v", err, c)
 	}
 	// The key existed: refused, neither written nor removed.
-	if err, c := run(true, nil, nil, nil); err == nil || !same(c, []string{"create"}) {
+	if err, c := run(true, nil, nil, nil); err == nil || !strings.Contains(err.Error(), `"src1"`) || !same(c, []string{"create"}) {
 		t.Errorf("existing key: %v %v", err, c)
 	}
 	// Creation failed: nothing to write or remove.

@@ -76,12 +76,15 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   the next system start on a freshly installed service (see the flag under
   "Specifically unverified" above).
 - DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
-  nobody else). An SDDL that would lock out both is refused. No option grants
-  SCM rights to a non-administrator: an Allow ACE giving any other SID
+  nobody else). An SDDL that would lock out both is refused. No option lets a
+  non-administrator reconfigure, stop, delete or take over the service: an
+  Allow ACE giving any other SID
   SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER
   (directly, by hex mask, or through GA/GW/GX/FA/FW/FX, which contain them) is
   refused, because such a right is a path to LocalSystem or removes the service.
-  Read rights stay allowed. SERVICE_START, SERVICE_PAUSE_CONTINUE and
+  Read rights stay allowed, and start rights are the caller's decision (for
+  example `(A;;RP;;;AU)` lets any authenticated user start the service and is
+  accepted). SERVICE_START, SERVICE_PAUSE_CONTINUE and
   SERVICE_USER_DEFINED_CONTROL are not refused when spelled directly (they are
   refused through GX/FX, which also carry STOP). Administrators and SYSTEM are
   counted together: the rights they hold, after generic mapping and possibly

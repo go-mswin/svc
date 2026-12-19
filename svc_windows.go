@@ -149,7 +149,7 @@ func (m *winManager) RegisterEventSource(name string) error {
 		parent  = `SYSTEM\CurrentControlSet\Services\EventLog\Application`
 		msgFile = `%SystemRoot%\System32\EventCreate.exe`
 	)
-	appkey, err := registry.OpenKey(registry.LOCAL_MACHINE, parent, registry.CREATE_SUB_KEY|registry.SET_VALUE)
+	appkey, err := registry.OpenKey(registry.LOCAL_MACHINE, parent, registry.CREATE_SUB_KEY)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,10 @@ func (m *winManager) RegisterEventSource(name string) error {
 			sk.Close()
 		}
 	}()
-	return registerSource(
+	// The parent is opened with CREATE_SUB_KEY only, as x/sys does: RegDeleteKey
+	// documents that the access rights of its hKey do not affect the delete
+	// (the subkey is opened with DELETE).
+	return registerSource(name,
 		func() (bool, error) {
 			k, existed, err := registry.CreateKey(appkey, name, registry.SET_VALUE)
 			if err == nil {
