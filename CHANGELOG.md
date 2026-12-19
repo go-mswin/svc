@@ -21,6 +21,11 @@
   gives `ErrTimeout` with the state, without deleting.
 - A recovered handler panic keeps its stack in the error `Run` returns; doc on
   its interaction with `CrashOnly`.
+- Review fixes: `Uninstall` and `Stop` query once more before returning
+  `ErrTimeout` (a blocked stop call is not a timeout if the service stopped);
+  the README states which error each state gives for stop (1061 only in
+  STOP_PENDING), that `Uninstall` removes an adopted source, that adoption
+  compares values and not the key's DACL, and what a panic stack discloses.
 - `DefaultSDDL` doc cites the Microsoft SDDL pages; it is the DACL `Install`
   applies, not the SCM default.
 

@@ -25,6 +25,7 @@ type fakeService struct {
 	args    []string
 
 	nonCrash bool
+	onStop   func() // runs inside Stop, before it answers
 }
 
 func (f *fakeService) rec(name string) error {
@@ -38,7 +39,12 @@ func (f *fakeService) Start(a []string) error {
 	f.args = a
 	return f.rec("Start")
 }
-func (f *fakeService) Stop() (ServiceStatus, error) { return f.stopSt, f.rec("Stop") }
+func (f *fakeService) Stop() (ServiceStatus, error) {
+	if f.onStop != nil {
+		f.onStop()
+	}
+	return f.stopSt, f.rec("Stop")
+}
 func (f *fakeService) Query() (ServiceStatus, error) {
 	err := f.rec("Query")
 	st := f.queries[0]

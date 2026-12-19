@@ -96,11 +96,13 @@ func mapCode(code uint32, err error) error {
 // Install installs the service described by c. It validates c first and
 // refuses on any problem. A failure after creation deletes the service again.
 //
-// If an event source of the same name already exists and holds exactly the
-// values Install would write (same names, types and data, no other value, no
+// If an event source of the same name already exists and holds the values
+// Install would write (same names, types and data as read, no other value, no
 // subkey), Install adopts it: such a source is what an `sc.exe delete`, or an
-// Uninstall that failed halfway, leaves behind. A rollback removes the source
-// only when this Install created it, never an adopted one. Any difference makes
+// Uninstall that failed halfway, leaves behind. Only values are compared, not
+// the key's security descriptor. A rollback removes the source only when this
+// Install created it, never an adopted one; a later Uninstall does remove an
+// adopted source, by name, like one Install created. Any difference makes
 // Install fail and roll back, leaving that source untouched.
 //
 // The failure-actions flag it sets (so that a handler returning an error is
@@ -177,7 +179,7 @@ const sourceTypes = 7
 // sourceMsgFile is the EventMessageFile every source of this package points to.
 const sourceMsgFile = `%SystemRoot%\System32\EventCreate.exe`
 
-// wantSource is exactly what registering a source writes (the values
+// wantSource is what registering a source writes (the values
 // eventlog.InstallAsEventCreate writes).
 func wantSource() sourceState {
 	return sourceState{values: map[string]string{
@@ -223,7 +225,7 @@ func sortedKeys(m map[string]string) []string {
 // write fails, so no orphan stays behind.
 //
 // A key that already existed is never written to nor removed. If read shows it
-// holds exactly what write would have written, it is adopted (created false,
+// holds what write would have written (as sourceState sees it), it is adopted (created false,
 // no error: it is what an interrupted uninstall leaves); otherwise the call
 // fails and names the differences.
 //
@@ -285,6 +287,14 @@ func stopAndWait(h service, timeout time.Duration) error {
 	}
 	for st.State != Stopped {
 		if !now().Before(deadline) {
+			// The stop control itself may have blocked past the deadline (the SCM
+			// can hold ControlService for 30 s): look once more before giving up.
+			if st, err = h.Query(); err != nil {
+				return err
+			}
+			if st.State == Stopped {
+				return nil
+			}
 			return fmt.Errorf("%w: service still %s after %v", ErrTimeout, st.State, timeout)
 		}
 		sleep(pollInterval)
@@ -320,7 +330,9 @@ func open(name string, r right) (service, func(), error) {
 
 // Uninstall stops the service, waiting up to timeout for it to stop (a
 // service that is not running is fine), deletes it and removes its event
-// source. A service already marked for deletion is reported by the SCM.
+// source, including one that Install adopted rather than created (the values
+// cannot tell the two apart). A service already marked for deletion is
+// reported by the SCM.
 func Uninstall(name string, timeout time.Duration) error {
 	if err := checkTimeout(timeout); err != nil {
 		return err

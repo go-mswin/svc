@@ -36,9 +36,13 @@ var (
 // callHandler runs h and turns a panic into an error that carries the value
 // and the goroutine stack at the point of the panic.
 //
-// The SCM sees a recovered panic as a stop with exit code 1, not as a crash:
-// the recovery actions run for it only when Install set the non-crash flag
-// (so never with Recovery.CrashOnly).
+// The SCM sees a recovered panic as a stop, not as a crash, with exit code 1
+// (0 after a requested stop): the recovery actions run for it only when
+// Install set the non-crash flag (so never with Recovery.CrashOnly).
+//
+// The stack names the build machine's source paths (unless built with
+// -trimpath) and prints argument words. If the caller logs the error from Run
+// through EventLogHandler, all of it reaches the Application event log.
 func callHandler(ctx context.Context, h Handler, ready func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

@@ -426,6 +426,43 @@ func TestInstallAdoptedSourceSurvivesRollback(t *testing.T) {
 	}
 }
 
+// A Stop call that blocks past the deadline (the SCM can hold ControlService
+// for 30 s) must not turn an already stopped service into a timeout.
+func TestUninstallStopBlocksPastDeadline(t *testing.T) {
+	for name, tc := range map[string]struct {
+		q    ServiceStatus
+		qErr error
+		want error
+	}{
+		"stopped":      {ServiceStatus{State: Stopped}, nil, nil},
+		"still":        {ServiceStatus{State: StopPending}, nil, ErrTimeout},
+		"query errors": {ServiceStatus{State: Stopped}, errBoom, errBoom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, fs := install(t)
+			base := now
+			var skew time.Duration
+			now = func() time.Time { return base().Add(skew) }
+			fs.onStop = func() { skew = time.Minute }
+			fs.stopSt = ServiceStatus{State: StopPending}
+			fs.queries = []ServiceStatus{tc.q}
+			if tc.qErr != nil {
+				fs.errs["Query"] = tc.qErr
+			}
+			err := Uninstall("demo", time.Second)
+			if tc.want == nil {
+				if err != nil || !contains(fs.calls, "Delete") {
+					t.Fatalf("%v %v", err, fs.calls)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || contains(fs.calls, "Delete") {
+				t.Fatalf("%v %v", err, fs.calls)
+			}
+		})
+	}
+}
+
 func TestUninstallStopPending(t *testing.T) {
 	cannot := mapCode(1061, errors.New("errno 1061"))
 	for name, tc := range map[string]struct {
