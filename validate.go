@@ -301,8 +301,10 @@ func rightsMask(s string) (uint32, bool) {
 // SERVICE_QUERY_STATUS, or that puts a Deny ACE before all of them are granted, which
 // could lock every administrator out, and any Allow ACE that grants
 // SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (directly or
-// through a generic right) to another SID: no option hands SCM rights to a
-// non-administrator. On Windows, Install additionally
+// through a generic right) to another SID: no option lets a non-administrator
+// reconfigure, stop, delete or take over the service. Start, pause and
+// user-defined control rights spelled directly are not refused: they are the
+// caller's decision. On Windows, Install additionally
 // parses the string with ConvertStringSecurityDescriptorToSecurityDescriptor.
 func ValidateSDDL(s string) error {
 	if len(s) > maxSDDL {
@@ -438,6 +440,7 @@ type spec struct {
 	Privileges                     []string
 	Actions                        []RecoveryAction
 	ResetPeriod                    time.Duration
+	CrashOnly                      bool
 	SDDL                           string
 }
 
@@ -460,6 +463,8 @@ func (r Recovery) resolve() ([]RecoveryAction, time.Duration, error) {
 		reset = defaultReset
 	}
 	switch {
+	case r.Disabled && r.CrashOnly:
+		return nil, 0, invalidf("recovery is disabled but CrashOnly is set")
 	case r.Disabled && len(r.Actions) > 0:
 		return nil, 0, invalidf("recovery is disabled but actions are given")
 	case r.Disabled:
@@ -480,6 +485,9 @@ func (r Recovery) resolve() ([]RecoveryAction, time.Duration, error) {
 		if a.Delay < 0 || a.Delay > maxDelay {
 			return nil, 0, invalidf("recovery action %d: delay must be between 0 and %v", i, maxDelay)
 		}
+	}
+	if r.CrashOnly && !hasRestart(r.Actions) {
+		return nil, 0, invalidf("CrashOnly is set but no recovery action restarts the service")
 	}
 	return append([]RecoveryAction(nil), r.Actions...), reset, nil
 }
@@ -528,6 +536,7 @@ func (c Config) resolve() (spec, error) {
 		return spec{}, err
 	}
 	var err error
+	s.CrashOnly = c.Recovery.CrashOnly
 	if s.Actions, s.ResetPeriod, err = c.Recovery.resolve(); err != nil {
 		return spec{}, err
 	}

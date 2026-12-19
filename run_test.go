@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -206,7 +207,8 @@ func is(target error) func(error) bool {
 	return func(err error) bool { return errors.Is(err, target) }
 }
 func panicErr(err error) bool {
-	return err != nil && err.Error() == "svc: handler panicked: oops"
+	return err != nil && strings.HasPrefix(err.Error(), "svc: handler panicked: oops\n") &&
+		strings.Contains(err.Error(), "goroutine")
 }
 
 func TestHasMulti(t *testing.T) {
@@ -233,6 +235,18 @@ func TestRunRefuses(t *testing.T) {
 	isService = func() (bool, error) { return false, errBoom }
 	if err := Run("demo", func(context.Context, func()) error { return nil }); !errors.Is(err, errBoom) {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestIsServiceExported(t *testing.T) {
+	withRunSeams(t)
+	isService = func() (bool, error) { return true, errBoom }
+	if ok, err := IsService(); !ok || !errors.Is(err, errBoom) {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	isService = func() (bool, error) { return false, nil }
+	if ok, err := IsService(); ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
 	}
 }
 

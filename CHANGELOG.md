@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+## v0.2.0
+
+- New `IsService() (bool, error)`: the test `Run` uses (x/sys
+  `svc.IsWindowsService`); false, nil off Windows.
+- New `Recovery.CrashOnly`: `Install` leaves the non-crash failure-actions flag
+  unset, so a handler error or recovered panic never restarts the service.
+  Refused with `ErrInvalid` with `Disabled` or without a restart action. The
+  zero value keeps the v0.1.1 behaviour.
+- Corrected the `ValidateSDDL` doc comment about SCM rights.
+- `Install` adopts an existing event source whose values are exactly what it
+  writes (an orphan of `sc.exe delete` or a half-done `Uninstall`); any
+  difference is refused and the source left untouched; a rollback removes only
+  a source this call created. `Uninstall` of a missing service still fails and
+  does not delete the source.
+- `Uninstall` and `Stop` wait for STOPPED when the service is already in
+  STOP_PENDING (ERROR_SERVICE_CANNOT_ACCEPT_CTRL, 1061, is now mapped); timeout
+  gives `ErrTimeout` with the state, without deleting.
+- A recovered handler panic keeps its stack in the error `Run` returns; doc on
+  its interaction with `CrashOnly`.
+- Review fixes: `Uninstall` and `Stop` query once more before returning
+  `ErrTimeout` (a blocked stop call is not a timeout if the service stopped);
+  the README states which error each state gives for stop (1061 only in
+  STOP_PENDING), that `Uninstall` removes an adopted source, that adoption
+  compares values and not the key's DACL, and what a panic stack discloses.
+- `DefaultSDDL` doc cites the Microsoft SDDL pages; it is the DACL `Install`
+  applies, not the SCM default.
+
 ## v0.1.1
 
 - The event source created by `Install` is removed again when a later value

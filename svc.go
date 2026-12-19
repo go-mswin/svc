@@ -148,10 +148,29 @@ type Recovery struct {
 	Actions     []RecoveryAction
 	ResetPeriod time.Duration // 0: 24 h
 	Disabled    bool          // no recovery actions at all
+
+	// CrashOnly restarts the service only when its process dies without
+	// reporting SERVICE_STOPPED: Install then leaves the failure actions flag
+	// (SERVICE_FAILURE_ACTIONS_FLAG, fFailureActionsOnNonCrashFailures) unset.
+	// A handler that returns an error, or panics and is recovered, ends in
+	// SERVICE_STOPPED with exit code 1 and is then never restarted. The zero
+	// value sets the flag, which Microsoft documents as taking effect the next
+	// time the system is started. Refused with ErrInvalid together with
+	// Disabled, or when no action restarts the service.
+	CrashOnly bool
 }
 
-// DefaultSDDL is the default DACL of the service object: Administrators and
-// SYSTEM full control, nothing for anybody else.
+// DefaultSDDL is the DACL Install applies to the service object when
+// Config.SDDL is empty: Administrators and SYSTEM full control, nothing for
+// anybody else. It is not the DACL the SCM gives a new service: Microsoft
+// documents that one as letting LocalSystem, Administrators and Power Users
+// start and stop (ControlService, Remarks).
+//
+// Reading, per Microsoft's SDDL documentation (Security Descriptor String
+// Format, ACE Strings and SID Strings, learn.microsoft.com/windows/win32/secauthz):
+// "D:" a DACL; "P" SE_DACL_PROTECTED, so no inheritance; each "(A;;GA;;;X)" an
+// access-allowed ACE with GENERIC_ALL for X, where "BA" is the built-in
+// administrators alias and "SY" is local system.
 const DefaultSDDL = "D:P(A;;GA;;;BA)(A;;GA;;;SY)"
 
 // Config describes a service to install.
@@ -174,6 +193,13 @@ type Config struct {
 	// accepted). Empty: DefaultSDDL.
 	SDDL string
 }
+
+// IsService reports whether the process runs under the Service Control
+// Manager, which is what Run uses to choose between the service dispatcher and
+// console mode. On Windows it is golang.org/x/sys/windows/svc.IsWindowsService
+// (the parent process has session ID zero and is called "services"); elsewhere
+// it is false with a nil error, so Run always runs in console mode.
+func IsService() (bool, error) { return isService() }
 
 // Run runs the service name. Under the Service Control Manager it reports the
 // state transitions and cancels the handler's context on Stop and Shutdown;

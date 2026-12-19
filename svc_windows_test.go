@@ -12,12 +12,54 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 )
 
 // These tests run on the CI Windows lane. They touch the Service Control
 // Manager read-only (a status query of a name that does not exist) and never
 // install anything.
+
+func TestWindowsSourceTypes(t *testing.T) {
+	if eventlog.Error|eventlog.Warning|eventlog.Info != sourceTypes {
+		t.Fatalf("sourceTypes %d, x/sys %d", sourceTypes, eventlog.Error|eventlog.Warning|eventlog.Info)
+	}
+}
+
+// readSource reads a scratch key under HKCU (never the event log's) and agrees
+// with wantSource about what a source holds.
+func TestWindowsReadSource(t *testing.T) {
+	path := `Software\go-mswin-svc-test-` + t.Name()
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.ALL_ACCESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.DeleteKey(registry.CURRENT_USER, path)
+	defer k.Close()
+	if err := k.SetDWordValue("CustomSource", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.SetExpandStringValue("EventMessageFile", sourceMsgFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.SetDWordValue("TypesSupported", sourceTypes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSource(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := diffSource(wantSource(), got); d != "" {
+		t.Errorf("read back differs: %s", d)
+	}
+	if err := k.SetStringValue("Extra", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = readSource(k); err != nil || diffSource(wantSource(), got) == "" {
+		t.Errorf("an extra value went unseen: %v %+v", err, got)
+	}
+}
 
 func TestWindowsIsServiceDoesNotFail(t *testing.T) {
 	if _, err := platformIsService(); err != nil {

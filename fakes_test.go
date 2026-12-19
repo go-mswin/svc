@@ -25,6 +25,7 @@ type fakeService struct {
 	args    []string
 
 	nonCrash bool
+	onStop   func() // runs inside Stop, before it answers
 }
 
 func (f *fakeService) rec(name string) error {
@@ -38,7 +39,12 @@ func (f *fakeService) Start(a []string) error {
 	f.args = a
 	return f.rec("Start")
 }
-func (f *fakeService) Stop() (ServiceStatus, error) { return f.stopSt, f.rec("Stop") }
+func (f *fakeService) Stop() (ServiceStatus, error) {
+	if f.onStop != nil {
+		f.onStop()
+	}
+	return f.stopSt, f.rec("Stop")
+}
 func (f *fakeService) Query() (ServiceStatus, error) {
 	err := f.rec("Query")
 	st := f.queries[0]
@@ -71,6 +77,7 @@ type fakeManager struct {
 	created   spec
 	openRight right
 	opened    string
+	adopted   bool // RegisterEventSource adopts an existing source
 }
 
 func (m *fakeManager) rec(name string) error {
@@ -93,7 +100,10 @@ func (m *fakeManager) Open(name string, r right) (service, error) {
 	}
 	return m.svc, nil
 }
-func (m *fakeManager) RegisterEventSource(string) error   { return m.rec("Register") }
+func (m *fakeManager) RegisterEventSource(string) (bool, error) {
+	err := m.rec("Register")
+	return !m.adopted && err == nil, err
+}
 func (m *fakeManager) UnregisterEventSource(string) error { return m.rec("Unregister") }
 func (m *fakeManager) Close() error                       { return m.rec("MgrClose") }
 
