@@ -1,2 +1,102 @@
 # svc
-Write and manage Windows services in Go: Run, Install, Uninstall, event-log slog handler
+
+[![ci](https://github.com/go-mswin/svc/actions/workflows/ci.yml/badge.svg)](https://github.com/go-mswin/svc/actions/workflows/ci.yml)
+
+A Go library for writing and managing Windows services. It replaces the
+hand-wired `golang.org/x/sys/windows/svc` code each program otherwise carries:
+one `Run`, one `Install`, safe defaults, every input validated.
+
+```go
+err := svc.Run("MyService", func(ctx context.Context, ready func()) error {
+    // initialise, then tell the SCM we are running
+    ready()
+    <-ctx.Done() // Stop / Shutdown, or Ctrl+C in console mode
+    return nil
+})
+```
+
+## Honest status
+
+**Nothing in this repository has yet run on a real Windows host.** The Windows
+CI lane runs only read-only tests (`Status` of a missing service,
+`IsWindowsService`, SDDL samples through `SecurityDescriptorFromString`, the
+service adapter). It never creates, starts or deletes a service. Everything else
+is tested on macOS and Linux through seams (fake service manager, fake service,
+fake event sink) to 100 % statement coverage, and the package cross-compiles for
+windows/amd64, arm64 and 386.
+
+Specifically unverified:
+
+- `CreateService` with the virtual account `NT SERVICE\<Name>` and an empty
+  password (documented to work for virtual accounts, not tried here);
+- `SetServiceObjectSecurity` (called through a lazy `advapi32` proc, since
+  x/sys has no wrapper) and `ChangeServiceConfig2` level 6 (required
+  privileges, same reason);
+- the event-log handler against a real event log.
+
+Treat v0.x as unproven until a Windows run is recorded here.
+
+## API
+
+| Function | Purpose |
+|---|---|
+| `Run(name, Handler)` | Run under the SCM; console mode (Ctrl+C) when not a service. |
+| `Install(Config)` | Create the service, recovery, DACL, event source, privileges; roll back on failure. |
+| `Uninstall(name, timeout)` | Stop, poll every 300 ms, tolerate "not active", delete. |
+| `Start(name, args...)`, `Stop(name, timeout)` | Control. |
+| `Status(name)` | Returns `ServiceStatus` (state, PID, exit codes). |
+| `NewEventLogHandler(source, opts)` | A `slog.Handler` writing to the Windows event log. |
+| `ValidateName/Exe/Args/Privileges/SDDL` | The validators, exported and fuzzed. |
+
+Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
+(`ErrNotInstalled`, `ErrExists`, `ErrNotRunning`, `ErrAccessDenied`,
+`ErrTimeout`, `ErrInvalid`) usable with `errors.Is`.
+
+### Config defaults
+
+- Account: the virtual account `NT SERVICE\<Name>`. `LocalSystem` only by
+  naming it explicitly.
+- Recovery: restart after 5 s, restart after 30 s, then nothing; reset period 24 h.
+- DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
+  nobody else). An SDDL that would lock out both is refused.
+- Optional: `RequiredPrivileges`, restricted service SID, `DelayedAutoStart`.
+
+### Validation
+
+Name charset and length, absolute executable path, argument count and size
+(no NUL), privilege names against the 36 `Se*Privilege` constants (exact,
+duplicates refused), SDDL structure. Limits are this package's conservative
+bounds, not documented Windows limits. Invalid input is refused, never
+corrected.
+
+## Deviations from the brief
+
+- The result type is `ServiceStatus`, because `Status` is the function name.
+- No arbitrary user accounts: they need a password; only the virtual account
+  and the three built-in ones.
+- Recovery actions are restart or none (no reboot, no run-command).
+
+## Migrating claimward-helper
+
+| claimward-helper | svc |
+|---|---|
+| `IsWindowsService` + Ctrl+C mode | `Run` |
+| exit code 1 on start failure | handler returned error |
+| install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.LocalSystem}` with default recovery |
+| uninstall: stop, poll 300 ms up to 20 s, tolerate not-active, delete | `Uninstall(name, 20*time.Second)` |
+| log rotation past 10 MB | out of scope; stays in the application |
+
+## Development
+
+```
+go vet ./...
+go test -race -cover ./...
+GOOS=windows go vet ./...
+```
+
+Fuzz targets: `FuzzValidateName`, `FuzzValidateExe`, `FuzzValidateSDDL`,
+`FuzzValidatePrivileges`, `FuzzValidateArgs` (corpus in `testdata/fuzz`).
+
+## License
+
+BSD-3-Clause.

@@ -1,0 +1,110 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  GOTOOLCHAIN: local
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go install github.com/rhysd/actionlint/cmd/actionlint@latest
+      - run: actionlint
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+      - run: go vet ./...
+      - name: Windows-only tests (read-only, no service is created)
+        run: go test -v -run 'TestWindows' ./...
+      - run: go test ./...
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - name: coverage gate (100 %)
+        run: |
+          go test -coverprofile=cover.out ./...
+          go tool cover -func=cover.out > cover.txt
+          if grep -v '100.0%' cover.txt | grep -v '^total:'; then
+            echo "coverage below 100 %"
+            exit 1
+          fi
+      - run: go test -race ./...
+        env:
+          CGO_ENABLED: "1"
+      - name: fuzz smoke
+        run: |
+          for t in FuzzValidateName FuzzValidateExe FuzzValidateSDDL FuzzValidatePrivileges FuzzValidateArgs; do
+            go test -run '^$' -fuzz "^${t}\$" -fuzztime 10s .
+          done
+
+  vuln:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+        env:
+          GOOS: windows
+          GOARCH: amd64
+
+  darwin:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go test ./...
+
+  crossbuild:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64, "386"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
