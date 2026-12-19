@@ -46,8 +46,8 @@ Specifically unverified:
   code 1, so it needs the flag; only a process death, such as a panic in another
   goroutine, is covered by the recovery actions without it); the restart itself
   was not seen;
-- event-source adoption on the real EventLog registry key (the reader is
-  tested on a scratch HKCU key only), and the wait on a service in
+- event-source creation and adoption on the real EventLog registry key (the
+  reader is tested on a scratch HKCU key only), and the wait on a service in
   STOP_PENDING, which no real service has exercised;
 - `SetServiceObjectSecurity` (called through a lazy `advapi32` proc, since
   x/sys has no wrapper) and `ChangeServiceConfig2` level 6 (required
@@ -130,9 +130,10 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   page the SCM refuses the stop control there with
   ERROR_SERVICE_CANNOT_ACCEPT_CTRL (1061). Other states answer differently:
   ERROR_SERVICE_NOT_ACTIVE (1062) when stopped, and
-  ERROR_INVALID_SERVICE_CONTROL (1052) in START_PENDING or when the service
-  does not accept stop. Only 1061 is mapped (to an internal error that
-  triggers the wait); 1052 is returned as the raw errno. On timeout they
+  ERROR_INVALID_SERVICE_CONTROL (1052) when the service does not currently
+  accept stop, START_PENDING included. 1061 is mapped to an internal error that
+  triggers the wait; 1062 is mapped to `ErrNotRunning`, which `Stop` returns and
+  `Uninstall` tolerates; 1052 is returned as the raw errno. On timeout they
   return `ErrTimeout` naming the state, after one last status query (a stop
   call that blocked past the deadline is not a timeout if the service has
   stopped), and never delete the service.
