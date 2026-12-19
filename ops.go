@@ -46,6 +46,9 @@ type service interface {
 	Query() (ServiceStatus, error)
 	SetRequiredPrivileges(names []string) error
 	SetRecovery(actions []RecoveryAction, reset time.Duration) error
+	// SetRecoveryOnNonCrash sets SERVICE_FAILURE_ACTIONS_FLAG, so that the
+	// actions also run when the service stops with a non-zero exit code.
+	SetRecoveryOnNonCrash(on bool) error
 	SetSecurity(sddl string) error
 }
 
@@ -100,20 +103,51 @@ func Install(c Config) error {
 		what string
 		do   func() error
 	}
+	// registered is true only once this call registered the event source (the
+	// registration refuses an existing source), so a rollback never removes a
+	// source that was already there.
+	registered := false
 	steps := []step{
 		{"set recovery actions", func() error { return h.SetRecovery(s.Actions, s.ResetPeriod) }},
-		{"set the service DACL", func() error { return h.SetSecurity(s.SDDL) }},
-		{"register the event source", func() error { return m.RegisterEventSource(s.Name) }},
 	}
+	if hasRestart(s.Actions) {
+		// Without the flag the SCM restarts only a process that dies without
+		// reporting SERVICE_STOPPED; a handler error ends in SERVICE_STOPPED
+		// with a non-zero exit code.
+		steps = append(steps, step{"set failure actions on non-crash failures", func() error { return h.SetRecoveryOnNonCrash(true) }})
+	}
+	steps = append(steps,
+		step{"set the service DACL", func() error { return h.SetSecurity(s.SDDL) }},
+		step{"register the event source", func() error {
+			if err := m.RegisterEventSource(s.Name); err != nil {
+				return err
+			}
+			registered = true
+			return nil
+		}},
+	)
 	if len(s.Privileges) > 0 {
 		steps = append(steps, step{"set required privileges", func() error { return h.SetRequiredPrivileges(s.Privileges) }})
 	}
 	for _, st := range steps {
 		if err := st.do(); err != nil {
-			return errors.Join(fmt.Errorf("svc: %s of %s: %w", st.what, s.Name, err), h.Delete())
+			errs := []error{fmt.Errorf("svc: %s of %s: %w", st.what, s.Name, err), h.Delete()}
+			if registered {
+				errs = append(errs, m.UnregisterEventSource(s.Name))
+			}
+			return errors.Join(errs...)
 		}
 	}
 	return nil
+}
+
+func hasRestart(actions []RecoveryAction) bool {
+	for _, a := range actions {
+		if a.Type == ActionRestart {
+			return true
+		}
+	}
+	return false
 }
 
 // stopAndWait stops h and polls every pollInterval until it is stopped.

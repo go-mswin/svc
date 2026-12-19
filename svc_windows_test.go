@@ -34,7 +34,7 @@ func TestWindowsStatusOfMissingService(t *testing.T) {
 
 func TestWindowsSDDLSamplesParse(t *testing.T) {
 	for _, s := range []string{DefaultSDDL, "D:(A;;GA;;;BA)", "D:PAI(A;CIOI;0x1F01FF;;;S-1-5-18)",
-		"D:ARP(A;;GRGX;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPWPDTLOCRRC;;;AU)"} {
+		"D:ARP(A;;GRGX;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPDTLOCRRC;;;AU)"} {
 		if _, err := windows.SecurityDescriptorFromString(s); err != nil {
 			t.Errorf("%q accepted by ValidateSDDL but refused by Windows: %v", s, err)
 		}

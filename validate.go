@@ -68,8 +68,12 @@ func validateText(what, s string, max int) error {
 
 // ValidateExe refuses anything but an absolute local path "X:\dir\file.exe":
 // no UNC or device prefix, no "." or ".." segment, no empty segment, none of
-// the characters " < > | * ?, no control character.
+// the characters " < > | * ? %, no ':' after the drive letter, no control
+// character, and at most 1024 bytes (and 1024 characters).
 func ValidateExe(p string) error {
+	if len(p) > maxExe {
+		return invalidf("executable path is longer than %d bytes", maxExe)
+	}
 	if err := validateText("executable path", p, maxExe); err != nil {
 		return err
 	}
@@ -77,7 +81,9 @@ func ValidateExe(p string) error {
 		!(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') {
 		return invalidf("executable path %q is not an absolute path of the form X:\\dir\\file.exe", p)
 	}
-	if strings.ContainsAny(p, "\"<>|*?/") {
+	// '%' may be expanded by the SCM (inferred from ImagePath normally being
+	// REG_EXPAND_SZ, not verified); ':' after the drive would name an NTFS stream.
+	if strings.ContainsAny(p, "\"<>|*?/%") || strings.Contains(p[2:], ":") {
 		return invalidf("executable path %q holds a forbidden character", p)
 	}
 	for _, seg := range strings.Split(p[3:], "\\") {
@@ -92,7 +98,8 @@ func ValidateExe(p string) error {
 }
 
 // ValidateArgs refuses more than 64 arguments, 8000 bytes in all, or any
-// control character (NUL included).
+// control character (NUL included), or a '%' (the SCM may expand it: inferred,
+// not verified).
 func ValidateArgs(args []string) error {
 	if len(args) > maxArgs {
 		return invalidf("more than %d arguments", maxArgs)
@@ -100,6 +107,9 @@ func ValidateArgs(args []string) error {
 	total := 0
 	for i, a := range args {
 		total += len(a)
+		if strings.Contains(a, "%") {
+			return invalidf("argument %d holds '%%', which the SCM may expand", i)
+		}
 		if err := validateText(fmt.Sprintf("argument %d", i), a, maxArgsBytes); err != nil {
 			return err
 		}
@@ -168,13 +178,14 @@ LG LS LU LW ME MP MU NO NS NU OW PA PO PS PU RC RD RE RO RS RU SA SI SO SU SY UD
 	adminSIDs = []string{"BA", "SY", "S-1-5-32-544", "S-1-5-18"}
 )
 
-// Access-mask bits that let a principal reconfigure or stop a service, or
-// rewrite its security: SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC and
-// WRITE_OWNER. A service that runs as LocalSystem is a path to LocalSystem for
+// Access-mask bits that let a principal reconfigure, stop or delete a service,
+// or rewrite its security: SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE,
+// WRITE_DAC and WRITE_OWNER. A service that runs as LocalSystem is a path to LocalSystem for
 // whoever holds any of them, so only Administrators and SYSTEM may.
 const (
 	serviceChangeConfig = 0x00000002
 	serviceStop         = 0x00000020
+	deleteRight         = 0x00010000
 	writeDAC            = 0x00040000
 	writeOwner          = 0x00080000
 
@@ -184,7 +195,7 @@ const (
 
 	// privilegedRights also holds the generic and file-generic rights whose
 	// mapping contains one of the four bits; refusing them is conservative.
-	privilegedRights = serviceChangeConfig | serviceStop | writeDAC | writeOwner |
+	privilegedRights = serviceChangeConfig | serviceStop | deleteRight | writeDAC | writeOwner |
 		genericAll | genericExecute | genericWrite
 )
 
@@ -217,6 +228,17 @@ func eatCodes(s string, list []string) bool {
 		s = s[2:]
 	}
 	return true
+}
+
+// hasFlag reports whether the two-letter flags string (already validated by
+// eatCodes) holds flag; a substring search would match "CIOI" for "IO".
+func hasFlag(flags, flag string) bool {
+	for ; len(flags) >= 2; flags = flags[2:] {
+		if flags[:2] == flag {
+			return true
+		}
+	}
+	return false
 }
 
 func isDigits(s string) bool {
@@ -273,9 +295,10 @@ func rightsMask(s string) (uint32, bool) {
 // ValidateSDDL checks a service-object DACL in SDDL. Only a "D:" component is
 // accepted (no owner, group or SACL), with the flags P, AR and AI and
 // access-allowed or access-denied ACEs of six fields without object GUIDs. It
-// also refuses a DACL that does not allow Administrators (BA) or SYSTEM (SY),
-// which would lock every administrator out, and any Allow ACE that grants
-// SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (directly or
+// also refuses a DACL that has no effective Allow ACE (non-empty mask, not
+// inherit-only) for Administrators (BA) or SYSTEM (SY), or that puts a Deny ACE
+// before it, which could lock every administrator out, and any Allow ACE that grants
+// SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (directly or
 // through a generic right) to another SID: no option hands SCM rights to a
 // non-administrator. On Windows, Install additionally
 // parses the string with ConvertStringSecurityDescriptorToSecurityDescriptor.
@@ -312,7 +335,13 @@ func ValidateSDDL(s string) error {
 		if err != nil {
 			return err
 		}
-		admin = admin || allowsAdmin
+		if allowsAdmin {
+			admin = true
+		} else if !admin && strings.HasPrefix(ace, "D;") {
+			// A Deny ACE evaluated before the administrators' Allow ACE may
+			// match them (for instance Everyone) and lock them out.
+			return invalidf("SDDL ACE %q: a Deny ACE must follow the Allow ACE of Administrators or SYSTEM", ace)
+		}
 	}
 	if !admin {
 		return invalidf("SDDL must allow Administrators (BA) or SYSTEM (SY)")
@@ -343,9 +372,10 @@ func validateACE(ace string) (bool, error) {
 	isAdmin := inList(adminSIDs, f[5])
 	if f[0] == "A" && !isAdmin && mask&privilegedRights != 0 {
 		return false, invalidf("SDDL ACE %q: only Administrators and SYSTEM may be granted "+
-			"SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (or a generic right containing them)", ace)
+			"SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (or a generic right containing them)", ace)
 	}
-	return f[0] == "A" && isAdmin, nil
+	// An effective grant: not inherit-only, and not an empty mask.
+	return f[0] == "A" && isAdmin && mask != 0 && !hasFlag(f[1], "IO"), nil
 }
 
 // spec is a validated, fully defaulted Config.
@@ -372,6 +402,10 @@ var startNames = map[Account]string{
 func (r Recovery) resolve() ([]RecoveryAction, time.Duration, error) {
 	if r.ResetPeriod < 0 || r.ResetPeriod > maxReset {
 		return nil, 0, invalidf("recovery reset period must be between 0 and %v", maxReset)
+	}
+	if r.ResetPeriod != 0 && r.ResetPeriod < time.Second {
+		// The SCM takes whole seconds; a shorter period would truncate to 0.
+		return nil, 0, invalidf("recovery reset period must be 0 (default) or at least one second")
 	}
 	reset := r.ResetPeriod
 	if reset == 0 {

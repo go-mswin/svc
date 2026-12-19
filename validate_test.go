@@ -140,6 +140,26 @@ func TestValidateSDDL(t *testing.T) {
 
 func TestValidateExeLength(t *testing.T) {
 	refused(t, "long", ValidateExe(`C:\`+strings.Repeat("a", maxExe)+".exe"))
+	// More than maxExe bytes but fewer than maxExe characters: refused.
+	refused(t, "bytes", ValidateExe(`C:\`+strings.Repeat("é", 600)+".exe"))
+	if err := ValidateExe(`C:\` + strings.Repeat("é", 400) + ".exe"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestValidatePercentAndStream(t *testing.T) {
+	refused(t, "percent exe", ValidateExe(`C:\a%b.exe`))
+	refused(t, "stream", ValidateExe(`C:\a.txt:b.exe`))
+	if err := ValidateExe(`C:\x\y.exe`); err != nil {
+		t.Error(err)
+	}
+	refused(t, "percent arg", ValidateArgs([]string{"%PATH%"}))
+}
+
+func TestHasFlag(t *testing.T) {
+	if !hasFlag("CIIO", "IO") || hasFlag("CIOI", "IO") || hasFlag("", "IO") {
+		t.Error("hasFlag")
+	}
 }
 
 // TestSDDLRefusesSCMRightsForOthers: no DACL may grant SERVICE_CHANGE_CONFIG,
@@ -164,7 +184,46 @@ func TestSDDLRefusesSCMRightsForOthers(t *testing.T) {
 	for _, s := range []string{
 		"D:(A;;GA;;;BA)(A;;DCWPWDWO;;;SY)(A;;0x80000;;;S-1-5-18)(A;;WD;;;S-1-5-32-544)",
 		"D:(A;;GA;;;BA)(D;;DCWPWDWOGA;;;BU)",
-		"D:(A;;GA;;;BA)(A;;CCLCSWRPDTLOCRRCSDGR;;;BU)(A;;FR;;;AU)(A;;0x0;;;WD)",
+		"D:(A;;GA;;;BA)(A;;CCLCSWRPDTLOCRRCGR;;;BU)(A;;FR;;;AU)(A;;0x0;;;WD)",
+	} {
+		if err := ValidateSDDL(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+}
+
+// TestSDDLRefusesDelete: DELETE (SD, 0x10000) lets its holder remove the
+// service, so a non-administrator may not hold it, however it is spelled.
+func TestSDDLRefusesDelete(t *testing.T) {
+	for _, g := range []string{"SD", "0x10000", "0x00010000", "GA", "FA", "CCLCSWRPDTLOCRRCSDGR"} {
+		s := "D:(A;;GA;;;BA)(A;;" + g + ";;;BU)"
+		err := ValidateSDDL(s)
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: got %v", s, err)
+		}
+	}
+	for _, s := range []string{"D:(A;;GA;;;BA)(A;;SD;;;SY)", "D:(A;;GA;;;BA)(D;;SD;;;BU)", "D:(A;;GA;;;BA)(A;;GR;;;BU)"} {
+		if err := ValidateSDDL(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+}
+
+// TestSDDLRefusesLockout: a DACL whose first effective administrator grant is
+// preceded by a Deny ACE, or that has none, would lock everyone out.
+func TestSDDLRefusesLockout(t *testing.T) {
+	for _, s := range []string{
+		"D:(D;;GA;;;WD)(A;;GA;;;BA)",
+		"D:(A;IO;GA;;;BA)",
+		"D:(A;OICIIO;GA;;;BA)",
+		"D:(A;;0x0;;;BA)",
+	} {
+		refused(t, s, ValidateSDDL(s))
+	}
+	for _, s := range []string{
+		"D:(A;;GA;;;BA)(D;;GA;;;WD)",
+		"D:(A;CIOI;GA;;;BA)",
+		"D:(A;OICI;GA;;;BA)",
 	} {
 		if err := ValidateSDDL(s); err != nil {
 			t.Errorf("%q: %v", s, err)
@@ -194,6 +253,7 @@ func TestRecoveryResolve(t *testing.T) {
 	}
 	for name, r := range map[string]Recovery{
 		"negative reset": {ResetPeriod: -1},
+		"subsecond":      {ResetPeriod: time.Millisecond},
 		"huge reset":     {ResetPeriod: 366 * 24 * time.Hour},
 		"disabled+acts":  {Disabled: true, Actions: in},
 		"too many":       {Actions: make([]RecoveryAction, 9)},

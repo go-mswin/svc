@@ -34,8 +34,11 @@ windows/amd64, arm64 and 386.
 
 Specifically unverified:
 
-- `CreateService` with the virtual account `NT SERVICE\<Name>` and an empty
+- `CreateService` with the virtual account `NT SERVICE\<Name>` and a NULL
   password (documented to work for virtual accounts, not tried here);
+- that a handler that errors or panics is restarted: the package sets the
+  failure-actions-on-non-crash-failures flag, which Microsoft documents as taking
+  effect the next time the system is started; the restart itself was not seen;
 - `SetServiceObjectSecurity` (called through a lazy `advapi32` proc, since
   x/sys has no wrapper) and `ChangeServiceConfig2` level 6 (required
   privileges, same reason);
@@ -67,9 +70,17 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
 - DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
   nobody else). An SDDL that would lock out both is refused. No option grants
   SCM rights to a non-administrator: an Allow ACE giving any other SID
-  SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (directly,
-  by hex mask, or through GA/GW/GX/FA/FW/FX, which contain them) is refused,
-  because such a right is a path to LocalSystem. Read-only rights stay allowed.
+  SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER
+  (directly, by hex mask, or through GA/GW/GX/FA/FW/FX, which contain them) is
+  refused, because such a right is a path to LocalSystem or removes the service.
+  Read rights stay allowed. SERVICE_START, SERVICE_PAUSE_CONTINUE and
+  SERVICE_USER_DEFINED_CONTROL are not refused when spelled directly (they are
+  refused through GX/FX, which also carry STOP). A Deny ACE placed before the
+  first effective administrator Allow ACE is refused, as is an administrator ACE
+  that is inherit-only or has a zero mask.
+- `Exe` and `Args` containing `%` are refused (the SCM may expand environment
+  variables; inferred, not verified); `Exe` is at most 1024 bytes and 1024
+  characters and has no alternate-data-stream colon.
 - Optional: `RequiredPrivileges`, restricted service SID, `DelayedAutoStart`.
 
 ### Validation
@@ -93,7 +104,7 @@ corrected.
 |---|---|
 | `IsWindowsService` + Ctrl+C mode | `Run` |
 | exit code 1 on start failure | handler returned error |
-| install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.LocalSystem}` with default recovery |
+| install: auto start, LocalSystem, restart 5 s / 30 s / none, reset 24 h | `Config{Account: svc.AccountLocalSystem}` with default recovery |
 | uninstall: stop, poll 300 ms up to 20 s, tolerate not-active, delete | `Uninstall(name, 20*time.Second)` |
 | log rotation past 10 MB | out of scope; stays in the application |
 

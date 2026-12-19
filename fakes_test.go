@@ -23,6 +23,8 @@ type fakeService struct {
 	reset   time.Duration
 	sddl    string
 	args    []string
+
+	nonCrash bool
 }
 
 func (f *fakeService) rec(name string) error {
@@ -52,6 +54,10 @@ func (f *fakeService) SetRequiredPrivileges(n []string) error {
 func (f *fakeService) SetRecovery(a []RecoveryAction, r time.Duration) error {
 	f.actions, f.reset = a, r
 	return f.rec("SetRecovery")
+}
+func (f *fakeService) SetRecoveryOnNonCrash(on bool) error {
+	f.nonCrash = on
+	return f.rec("SetRecoveryOnNonCrash")
 }
 func (f *fakeService) SetSecurity(s string) error {
 	f.sddl = s

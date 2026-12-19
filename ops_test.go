@@ -98,7 +98,69 @@ func TestInstallRollsBack(t *testing.T) {
 		if !errors.Is(err, errBoom) || !errors.Is(err, ErrAccessDenied) {
 			t.Fatalf("got %v", err)
 		}
+		if contains(fm.calls, "Unregister") {
+			t.Error("removed an event source this call did not register")
+		}
 	})
+}
+
+func TestInstallRollsBackEventSource(t *testing.T) {
+	c := goodConfig()
+	c.RequiredPrivileges = []string{"SeBackupPrivilege"}
+	t.Run("after Register", func(t *testing.T) {
+		fm, fs := install(t)
+		fs.errs["SetRequiredPrivileges"] = errBoom
+		fm.errs["Unregister"] = ErrAccessDenied
+		err := Install(c)
+		if !errors.Is(err, errBoom) || !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("got %v", err)
+		}
+		if !contains(fm.calls, "Unregister") || !contains(fs.calls, "Delete") {
+			t.Errorf("not rolled back: %v %v", fm.calls, fs.calls)
+		}
+	})
+	for _, failing := range []string{"SetRecovery", "SetRecoveryOnNonCrash", "SetSecurity"} {
+		t.Run("before Register/"+failing, func(t *testing.T) {
+			fm, fs := install(t)
+			fs.errs[failing] = errBoom
+			if err := Install(c); !errors.Is(err, errBoom) {
+				t.Fatalf("got %v", err)
+			}
+			if contains(fm.calls, "Unregister") {
+				t.Errorf("event source removed though never registered: %v", fm.calls)
+			}
+			if !contains(fs.calls, "Delete") {
+				t.Errorf("service not deleted: %v", fs.calls)
+			}
+		})
+	}
+}
+
+func TestInstallSetsNonCrashFlag(t *testing.T) {
+	_, fs := install(t)
+	if err := Install(goodConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.nonCrash || !contains(fs.calls, "SetRecoveryOnNonCrash") {
+		t.Errorf("flag not set: %v", fs.calls)
+	}
+	_, fs = install(t)
+	c := goodConfig()
+	c.Recovery = Recovery{Disabled: true}
+	if err := Install(c); err != nil {
+		t.Fatal(err)
+	}
+	if fs.nonCrash || contains(fs.calls, "SetRecoveryOnNonCrash") {
+		t.Errorf("flag set without a restart action: %v", fs.calls)
+	}
+	_, fs = install(t)
+	c.Recovery = Recovery{Actions: []RecoveryAction{{Type: ActionNone}}}
+	if err := Install(c); err != nil {
+		t.Fatal(err)
+	}
+	if contains(fs.calls, "SetRecoveryOnNonCrash") {
+		t.Errorf("flag set without a restart action: %v", fs.calls)
+	}
 }
 
 func contains(l []string, s string) bool {

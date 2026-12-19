@@ -6,7 +6,6 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -42,6 +41,25 @@ func callHandler(ctx context.Context, h Handler, ready func()) (err error) {
 	return h(ctx, ready)
 }
 
+// onlyCanceled reports whether err is context.Canceled, possibly wrapped, and
+// nothing else: an error joined with Canceled is a real failure and is kept.
+func onlyCanceled(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return true
+	case interface{ Unwrap() []error }:
+		for _, c := range e.Unwrap() {
+			if !onlyCanceled(c) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyCanceled(e.Unwrap())
+	}
+	return err == context.Canceled
+}
+
 // execute is the service state machine, free of any Windows type. It reports
 // START_PENDING, runs the handler, reports RUNNING once the handler calls
 // ready, answers interrogations, and on Stop, Shutdown or a closed request
@@ -71,7 +89,7 @@ func execute(h Handler, reqs <-chan ctrl, report func(State)) error {
 			}
 			report(StopPending)
 			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) {
+			if err := <-done; !onlyCanceled(err) {
 				return err
 			}
 			return nil
@@ -86,7 +104,7 @@ func runConsole(h Handler) error {
 	ctx, cancel := consoleContext()
 	defer cancel()
 	err := callHandler(ctx, h, func() {})
-	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil && err != nil && onlyCanceled(err) {
 		return nil
 	}
 	return err

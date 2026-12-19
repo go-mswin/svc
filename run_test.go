@@ -7,6 +7,7 @@ package svc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -103,6 +104,45 @@ func TestExecuteHandlerErrorOnStop(t *testing.T) {
 	}
 }
 
+func TestExecuteJoinedCancelIsNotHidden(t *testing.T) {
+	rec, reqs := newRecorder(), make(chan ctrl)
+	h := func(ctx context.Context, ready func()) error {
+		ready()
+		<-ctx.Done()
+		return errors.Join(context.Canceled, errBoom)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- execute(h, reqs, rec.report) }()
+	<-rec.running
+	reqs <- ctrlStop
+	if err := <-errc; !errors.Is(err, errBoom) {
+		t.Errorf("joined error hidden: %v", err)
+	}
+	// Wrapped and joined bare cancellations stay clean.
+	rec, reqs = newRecorder(), make(chan ctrl)
+	h = func(ctx context.Context, ready func()) error {
+		ready()
+		<-ctx.Done()
+		return errors.Join(fmt.Errorf("w: %w", context.Canceled), context.Canceled)
+	}
+	go func() { errc <- execute(h, reqs, rec.report) }()
+	<-rec.running
+	reqs <- ctrlStop
+	if err := <-errc; err != nil {
+		t.Errorf("bare cancellations: %v", err)
+	}
+}
+
+func TestOnlyCanceled(t *testing.T) {
+	if !onlyCanceled(nil) || !onlyCanceled(context.Canceled) {
+		t.Error("nil and Canceled are clean")
+	}
+	if onlyCanceled(errBoom) || onlyCanceled(errors.Join(context.Canceled, errBoom)) ||
+		onlyCanceled(fmt.Errorf("%w", errBoom)) {
+		t.Error("a real error must count")
+	}
+}
+
 func TestExecutePanic(t *testing.T) {
 	err := execute(func(context.Context, func()) error { panic("oops") }, make(chan ctrl), newRecorder().report)
 	if err == nil || !errors.Is(err, err) || err.Error() != "svc: handler panicked: oops" {
@@ -162,6 +202,16 @@ func TestRunConsole(t *testing.T) {
 	// The handler's own error is returned.
 	if err := Run("demo", func(context.Context, func()) error { return errBoom }); !errors.Is(err, errBoom) {
 		t.Errorf("error: %v", err)
+	}
+	// Ctrl+C plus a real error: the real error is returned.
+	hj := func(ctx context.Context, ready func()) error {
+		ready()
+		cancel()
+		<-ctx.Done()
+		return errors.Join(ctx.Err(), errBoom)
+	}
+	if err := Run("demo", hj); !errors.Is(err, errBoom) {
+		t.Errorf("joined: %v", err)
 	}
 	// A Canceled error that Ctrl+C did not cause is not hidden.
 	err := Run("demo", func(context.Context, func()) error { return context.Canceled })

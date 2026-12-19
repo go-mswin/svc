@@ -193,6 +193,12 @@ func (w *winService) SetRecovery(actions []RecoveryAction, reset time.Duration) 
 	return wrap(w.s.SetRecoveryActions(as, uint32(reset/time.Second)))
 }
 
+// SetRecoveryOnNonCrash sets the failure actions flag. Microsoft documents
+// that the change takes effect the next time the system is started.
+func (w *winService) SetRecoveryOnNonCrash(on bool) error {
+	return wrap(w.s.SetRecoveryActionsOnNonCrashFailures(on))
+}
+
 var procSetServiceObjectSecurity = windows.NewLazySystemDLL("advapi32.dll").NewProc("SetServiceObjectSecurity")
 
 // SetSecurity installs the DACL of sddl on the service object. x/sys has no
