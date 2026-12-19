@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"syscall"
 )
@@ -32,11 +33,16 @@ var (
 	}
 )
 
-// callHandler runs h and turns a panic into an error.
+// callHandler runs h and turns a panic into an error that carries the value
+// and the goroutine stack at the point of the panic.
+//
+// The SCM sees a recovered panic as a stop with exit code 1, not as a crash:
+// the recovery actions run for it only when Install set the non-crash flag
+// (so never with Recovery.CrashOnly).
 func callHandler(ctx context.Context, h Handler, ready func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("svc: handler panicked: %v", r)
+			err = fmt.Errorf("svc: handler panicked: %v\n%s", r, debug.Stack())
 		}
 	}()
 	return h(ctx, ready)

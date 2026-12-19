@@ -312,7 +312,7 @@ func TestStartStopStatus(t *testing.T) {
 
 func TestMapCode(t *testing.T) {
 	base := errors.New("errno")
-	for code, want := range map[uint32]error{5: ErrAccessDenied, 1060: ErrNotInstalled, 1062: ErrNotRunning, 1073: ErrExists} {
+	for code, want := range map[uint32]error{5: ErrAccessDenied, 1060: ErrNotInstalled, 1061: errCannotAcceptCtrl, 1062: ErrNotRunning, 1073: ErrExists} {
 		got := mapCode(code, base)
 		if !errors.Is(got, want) || !errors.Is(got, base) {
 			t.Errorf("code %d: %v", code, got)
@@ -327,16 +327,29 @@ func TestMapCode(t *testing.T) {
 // existed is never written to nor removed.
 func TestRegisterSource(t *testing.T) {
 	errCreate, errWrite, errRemove := errors.New("create"), errors.New("write"), errors.New("remove")
-	run := func(existed bool, cErr, wErr, rErr error) (err error, calls []string) {
-		err = registerSource("src1",
+	same := func(got, want []string) bool { return reflect.DeepEqual(got, want) }
+	runWith := func(existed bool, got sourceState, readErr, cErr, wErr, rErr error) (created bool, err error, calls []string) {
+		created, err = registerSource("src1",
 			func() (bool, error) { calls = append(calls, "create"); return existed, cErr },
+			func() (sourceState, error) { calls = append(calls, "read"); return got, readErr },
 			func() error { calls = append(calls, "write"); return wErr },
 			func() error { calls = append(calls, "remove"); return rErr },
 		)
+		return created, err, calls
+	}
+	run := func(existed bool, cErr, wErr, rErr error) (err error, calls []string) {
+		_, err, calls = runWith(existed, wantSource(), nil, cErr, wErr, rErr)
 		return err, calls
 	}
-	same := func(got, want []string) bool { return reflect.DeepEqual(got, want) }
 
+	if created, err, c := runWith(false, sourceState{}, nil, nil, nil, nil); !created || err != nil || !same(c, []string{"create", "write"}) {
+		t.Errorf("created: %v %v %v", created, err, c)
+	}
+	// An identical existing key is adopted: not written, not removed.
+	if created, err, c := runWith(true, wantSource(), nil, nil, nil, nil); created || err != nil || !same(c, []string{"create", "read"}) {
+		t.Errorf("adopted: %v %v %v", created, err, c)
+	}
+	// Value names ignore case (the reader lower-cases them; so does wantSource).
 	if err, c := run(false, nil, nil, nil); err != nil || !same(c, []string{"create", "write"}) {
 		t.Errorf("success: %v %v", err, c)
 	}
@@ -348,13 +361,105 @@ func TestRegisterSource(t *testing.T) {
 	if err, c := run(false, nil, errWrite, nil); !errors.Is(err, errWrite) || !same(c, []string{"create", "write", "remove"}) {
 		t.Errorf("write failure, clean remove: %v %v", err, c)
 	}
-	// The key existed: refused, neither written nor removed.
-	if err, c := run(true, nil, nil, nil); err == nil || !strings.Contains(err.Error(), `"src1"`) || !same(c, []string{"create"}) {
-		t.Errorf("existing key: %v %v", err, c)
+	// The key existed and differs: refused, neither written nor removed.
+	diff := wantSource()
+	diff.values["extra"] = "dword:1"
+	if created, err, c := runWith(true, diff, nil, nil, nil, nil); created || err == nil ||
+		!strings.Contains(err.Error(), `"src1"`) || !strings.Contains(err.Error(), "extra value extra") ||
+		!strings.Contains(err.Error(), "left untouched") || !same(c, []string{"create", "read"}) {
+		t.Errorf("differing key: %v %v %v", created, err, c)
+	}
+	// The key existed and cannot be read: refused, untouched.
+	if created, err, c := runWith(true, sourceState{}, errWrite, nil, nil, nil); created || !errors.Is(err, errWrite) || !same(c, []string{"create", "read"}) {
+		t.Errorf("unreadable key: %v %v %v", created, err, c)
 	}
 	// Creation failed: nothing to write or remove.
 	if err, c := run(false, errCreate, nil, nil); !errors.Is(err, errCreate) || !same(c, []string{"create"}) {
 		t.Errorf("create failure: %v %v", err, c)
+	}
+}
+
+func TestDiffSource(t *testing.T) {
+	if d := diffSource(wantSource(), wantSource()); d != "" {
+		t.Fatalf("identical: %q", d)
+	}
+	mod := func(f func(s *sourceState)) string {
+		s := wantSource()
+		f(&s)
+		return diffSource(wantSource(), s)
+	}
+	for name, tc := range map[string]struct {
+		f    func(s *sourceState)
+		want string
+	}{
+		"missing": {func(s *sourceState) { delete(s.values, "customsource") }, "missing value customsource"},
+		"extra":   {func(s *sourceState) { s.values["categorymessagefile"] = "expand:x" }, "extra value categorymessagefile"},
+		"default": {func(s *sourceState) { s.values[""] = "type:1" }, "extra value "},
+		"data":    {func(s *sourceState) { s.values["typessupported"] = "dword:1" }, `value typessupported is "dword:1", want "dword:7"`},
+		"kind":    {func(s *sourceState) { s.values["eventmessagefile"] = "type:1" }, "value eventmessagefile"},
+		"subkey":  {func(s *sourceState) { s.subkeys = []string{"x"} }, "has 1 subkey(s)"},
+		"several (sorted)": {func(s *sourceState) {
+			delete(s.values, "typessupported")
+			delete(s.values, "customsource")
+		}, "missing value customsource; missing value typessupported"},
+	} {
+		if d := mod(tc.f); !strings.Contains(d, tc.want) {
+			t.Errorf("%s: %q does not contain %q", name, d, tc.want)
+		}
+	}
+}
+
+func TestInstallAdoptedSourceSurvivesRollback(t *testing.T) {
+	fm, fs := install(t)
+	fm.adopted = true
+	fs.errs["SetRequiredPrivileges"] = errBoom
+	c := goodConfig()
+	c.RequiredPrivileges = []string{"SeBackupPrivilege"}
+	if err := Install(c); !errors.Is(err, errBoom) {
+		t.Fatalf("got %v", err)
+	}
+	if contains(fm.calls, "Unregister") {
+		t.Errorf("removed an adopted event source: %v", fm.calls)
+	}
+	if !contains(fs.calls, "Delete") {
+		t.Errorf("service not deleted: %v", fs.calls)
+	}
+}
+
+func TestUninstallStopPending(t *testing.T) {
+	cannot := mapCode(1061, errors.New("errno 1061"))
+	for name, tc := range map[string]struct {
+		queries []ServiceStatus
+		qErr    error
+		want    error // nil: deleted
+	}{
+		"stop pending then stopped": {[]ServiceStatus{{State: StopPending}, {State: Stopped}}, nil, nil},
+		"already stopped":           {[]ServiceStatus{{State: Stopped}}, nil, nil},
+		"never stops":               {[]ServiceStatus{{State: StopPending}}, nil, ErrTimeout},
+		"query error":               {[]ServiceStatus{{State: Stopped}}, errBoom, errBoom},
+		"running":                   {[]ServiceStatus{{State: Running}}, nil, errCannotAcceptCtrl},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, fs := install(t)
+			fs.errs["Stop"] = cannot
+			fs.queries = tc.queries
+			if tc.qErr != nil {
+				fs.errs["Query"] = tc.qErr
+			}
+			err := Uninstall("demo", time.Second)
+			if tc.want == nil {
+				if err != nil || !contains(fs.calls, "Delete") {
+					t.Fatalf("%v %v", err, fs.calls)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || contains(fs.calls, "Delete") {
+				t.Fatalf("%v %v", err, fs.calls)
+			}
+			if tc.want == ErrTimeout && !strings.Contains(err.Error(), "stop pending") {
+				t.Errorf("timeout error lacks the state: %v", err)
+			}
+		})
 	}
 }
 

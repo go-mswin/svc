@@ -8,7 +8,9 @@ package svc
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -144,14 +146,11 @@ func (m *winManager) Create(s spec) (service, error) {
 // same values), but through registerSource, so that a key this call created is
 // removed again when a value write fails, and a key that existed is never
 // touched.
-func (m *winManager) RegisterEventSource(name string) error {
-	const (
-		parent  = `SYSTEM\CurrentControlSet\Services\EventLog\Application`
-		msgFile = `%SystemRoot%\System32\EventCreate.exe`
-	)
+func (m *winManager) RegisterEventSource(name string) (bool, error) {
+	const parent = `SYSTEM\CurrentControlSet\Services\EventLog\Application`
 	appkey, err := registry.OpenKey(registry.LOCAL_MACHINE, parent, registry.CREATE_SUB_KEY)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer appkey.Close()
 	var sk registry.Key
@@ -171,14 +170,24 @@ func (m *winManager) RegisterEventSource(name string) error {
 			}
 			return existed, err
 		},
+		func() (sourceState, error) {
+			// The parent is opened for CREATE_SUB_KEY only: open the subkey
+			// for reading on its own.
+			k, err := registry.OpenKey(appkey, name, registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS)
+			if err != nil {
+				return sourceState{}, err
+			}
+			defer k.Close()
+			return readSource(k)
+		},
 		func() error {
 			if err := sk.SetDWordValue("CustomSource", 1); err != nil {
 				return err
 			}
-			if err := sk.SetExpandStringValue("EventMessageFile", msgFile); err != nil {
+			if err := sk.SetExpandStringValue("EventMessageFile", sourceMsgFile); err != nil {
 				return err
 			}
-			return sk.SetDWordValue("TypesSupported", eventlog.Error|eventlog.Warning|eventlog.Info)
+			return sk.SetDWordValue("TypesSupported", sourceTypes)
 		},
 		func() error {
 			sk.Close()
@@ -186,6 +195,42 @@ func (m *winManager) RegisterEventSource(name string) error {
 			return registry.DeleteKey(appkey, name)
 		},
 	)
+}
+
+// readSource reads the values (name, type, data) and subkey names of k.
+func readSource(k registry.Key) (sourceState, error) {
+	subs, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return sourceState{}, err
+	}
+	names, err := k.ReadValueNames(-1)
+	if err != nil {
+		return sourceState{}, err
+	}
+	st := sourceState{values: map[string]string{}, subkeys: subs}
+	for _, n := range names {
+		_, typ, err := k.GetValue(n, nil)
+		if err != nil {
+			return sourceState{}, err
+		}
+		switch typ {
+		case registry.DWORD:
+			v, _, err := k.GetIntegerValue(n)
+			if err != nil {
+				return sourceState{}, err
+			}
+			st.values[strings.ToLower(n)] = fmt.Sprintf("dword:%d", v)
+		case registry.EXPAND_SZ:
+			v, _, err := k.GetStringValue(n)
+			if err != nil {
+				return sourceState{}, err
+			}
+			st.values[strings.ToLower(n)] = "expand:" + v
+		default:
+			st.values[strings.ToLower(n)] = fmt.Sprintf("type:%d", typ)
+		}
+	}
+	return st, nil
 }
 
 func (m *winManager) UnregisterEventSource(name string) error { return eventlog.Remove(name) }

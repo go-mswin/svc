@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -206,7 +207,8 @@ func is(target error) func(error) bool {
 	return func(err error) bool { return errors.Is(err, target) }
 }
 func panicErr(err error) bool {
-	return err != nil && err.Error() == "svc: handler panicked: oops"
+	return err != nil && strings.HasPrefix(err.Error(), "svc: handler panicked: oops\n") &&
+		strings.Contains(err.Error(), "goroutine")
 }
 
 func TestHasMulti(t *testing.T) {

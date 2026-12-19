@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -32,7 +34,10 @@ type manager interface {
 	Open(name string, r right) (service, error)
 	// RegisterEventSource and UnregisterEventSource manage the event-log
 	// source of the same name.
-	RegisterEventSource(name string) error
+	// RegisterEventSource reports created true when this call created the
+	// source, false when it adopted an existing one identical to what it
+	// would have written.
+	RegisterEventSource(name string) (created bool, err error)
 	UnregisterEventSource(name string) error
 	Close() error
 }
@@ -62,6 +67,11 @@ var (
 
 const maxTimeout = time.Hour
 
+// errCannotAcceptCtrl is ERROR_SERVICE_CANNOT_ACCEPT_CTRL (1061): per
+// Microsoft's ControlService page, the SCM answers it to a control sent while
+// the service is STOP_PENDING (or START_PENDING for the other controls).
+var errCannotAcceptCtrl = errors.New("svc: the service cannot accept the control in its current state")
+
 // mapCode maps a Windows error number to this package's errors; the number
 // stays reachable through errors.Is/As on the wrapped error.
 func mapCode(code uint32, err error) error {
@@ -71,6 +81,8 @@ func mapCode(code uint32, err error) error {
 		target = ErrAccessDenied
 	case 1060:
 		target = ErrNotInstalled
+	case 1061:
+		target = errCannotAcceptCtrl
 	case 1062:
 		target = ErrNotRunning
 	case 1073:
@@ -83,8 +95,13 @@ func mapCode(code uint32, err error) error {
 
 // Install installs the service described by c. It validates c first and
 // refuses on any problem. A failure after creation deletes the service again.
-// If an event source of the same name already exists, Install fails and rolls
-// back, leaving that source intact.
+//
+// If an event source of the same name already exists and holds exactly the
+// values Install would write (same names, types and data, no other value, no
+// subkey), Install adopts it: such a source is what an `sc.exe delete`, or an
+// Uninstall that failed halfway, leaves behind. A rollback removes the source
+// only when this Install created it, never an adopted one. Any difference makes
+// Install fail and roll back, leaving that source untouched.
 //
 // The failure-actions flag it sets (so that a handler returning an error is
 // restarted) takes effect at the next system start, per Microsoft: on a freshly
@@ -109,9 +126,8 @@ func Install(c Config) error {
 		what string
 		do   func() error
 	}
-	// registered is true only once this call registered the event source (the
-	// registration refuses an existing source), so a rollback never removes a
-	// source that was already there.
+	// registered is true only once this call created the event source, so a
+	// rollback never removes a source that was already there (adopted).
 	registered := false
 	steps := []step{
 		{"set recovery actions", func() error { return h.SetRecovery(s.Actions, s.ResetPeriod) }},
@@ -125,11 +141,9 @@ func Install(c Config) error {
 	steps = append(steps,
 		step{"set the service DACL", func() error { return h.SetSecurity(s.SDDL) }},
 		step{"register the event source", func() error {
-			if err := m.RegisterEventSource(s.Name); err != nil {
-				return err
-			}
-			registered = true
-			return nil
+			created, err := m.RegisterEventSource(s.Name)
+			registered = created
+			return err
 		}},
 	)
 	if len(s.Privileges) > 0 {
@@ -147,28 +161,95 @@ func Install(c Config) error {
 	return nil
 }
 
-// registerSource registers an event source in three steps: create its registry
-// key (reporting whether it already existed), write its values, and, if that
-// fails, remove the key. A key that already existed is never written to nor
-// removed: the call fails and leaves it intact. A key this call created is
-// removed again when a value write fails, so no orphan stays behind.
+// sourceState is the content of an event source's registry key, in a form
+// free of Windows types: each value as "dword:N", "expand:TEXT" or "type:N"
+// (any other registry type), by lower-cased name (registry names ignore case),
+// and the names of its subkeys.
+type sourceState struct {
+	values  map[string]string
+	subkeys []string
+}
+
+// sourceTypes is EVENTLOG_ERROR_TYPE|EVENTLOG_WARNING_TYPE|EVENTLOG_INFORMATION_TYPE
+// (checked against x/sys in the Windows tests).
+const sourceTypes = 7
+
+// sourceMsgFile is the EventMessageFile every source of this package points to.
+const sourceMsgFile = `%SystemRoot%\System32\EventCreate.exe`
+
+// wantSource is exactly what registering a source writes (the values
+// eventlog.InstallAsEventCreate writes).
+func wantSource() sourceState {
+	return sourceState{values: map[string]string{
+		"customsource":     "dword:1",
+		"eventmessagefile": "expand:" + sourceMsgFile,
+		"typessupported":   fmt.Sprintf("dword:%d", sourceTypes),
+	}}
+}
+
+// diffSource describes how got differs from want, or returns "" when equal.
+func diffSource(want, got sourceState) string {
+	var d []string
+	for _, n := range sortedKeys(want.values) {
+		if g, ok := got.values[n]; !ok {
+			d = append(d, "missing value "+n)
+		} else if g != want.values[n] {
+			d = append(d, fmt.Sprintf("value %s is %q, want %q", n, g, want.values[n]))
+		}
+	}
+	for _, n := range sortedKeys(got.values) {
+		if _, ok := want.values[n]; !ok {
+			d = append(d, "extra value "+n)
+		}
+	}
+	if len(got.subkeys) > 0 {
+		d = append(d, fmt.Sprintf("has %d subkey(s)", len(got.subkeys)))
+	}
+	return strings.Join(d, "; ")
+}
+
+func sortedKeys(m map[string]string) []string {
+	k := make([]string, 0, len(m))
+	for n := range m {
+		k = append(k, n)
+	}
+	sort.Strings(k)
+	return k
+}
+
+// registerSource registers an event source: create its registry key
+// (reporting whether it already existed), then write its values, and, if that
+// fails, remove the key. A key this call created is removed again when a value
+// write fails, so no orphan stays behind.
+//
+// A key that already existed is never written to nor removed. If read shows it
+// holds exactly what write would have written, it is adopted (created false,
+// no error: it is what an interrupted uninstall leaves); otherwise the call
+// fails and names the differences.
 //
 // Known residual window: if a value write fails and, in that instant, another
 // administrator process deletes and recreates the key or adds values to it, the
 // rollback removes the key by name, including what that process wrote. Two rare
 // events at once; not guarded.
-func registerSource(name string, create func() (existed bool, err error), write, remove func() error) error {
+func registerSource(name string, create func() (existed bool, err error), read func() (sourceState, error), write, remove func() error) (created bool, err error) {
 	existed, err := create()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if existed {
-		return fmt.Errorf("svc: event source %q already registered", name)
+		got, err := read()
+		if err != nil {
+			return false, fmt.Errorf("svc: event source %q already registered and unreadable: %w", name, err)
+		}
+		if d := diffSource(wantSource(), got); d != "" {
+			return false, fmt.Errorf("svc: event source %q already registered and differs from what svc writes (%s); left untouched", name, d)
+		}
+		return false, nil
 	}
 	if err := write(); err != nil {
-		return errors.Join(err, remove())
+		return false, errors.Join(err, remove())
 	}
-	return nil
+	return true, nil
 }
 
 func hasRestart(actions []RecoveryAction) bool {
@@ -181,15 +262,30 @@ func hasRestart(actions []RecoveryAction) bool {
 }
 
 // stopAndWait stops h and polls every pollInterval until it is stopped.
+//
+// A service already in STOP_PENDING refuses the stop control with
+// ERROR_SERVICE_CANNOT_ACCEPT_CTRL (Microsoft, ControlService); it is then
+// waited for like one that was just asked to stop. In any other state that
+// error is returned as is.
 func stopAndWait(h service, timeout time.Duration) error {
+	deadline := now().Add(timeout)
 	st, err := h.Stop()
+	if errors.Is(err, errCannotAcceptCtrl) {
+		q, qerr := h.Query()
+		if qerr != nil {
+			return qerr
+		}
+		if q.State != StopPending && q.State != Stopped {
+			return err
+		}
+		st, err = q, nil
+	}
 	if err != nil {
 		return err
 	}
-	deadline := now().Add(timeout)
 	for st.State != Stopped {
 		if !now().Before(deadline) {
-			return ErrTimeout
+			return fmt.Errorf("%w: service still %s after %v", ErrTimeout, st.State, timeout)
 		}
 		sleep(pollInterval)
 		if st, err = h.Query(); err != nil {

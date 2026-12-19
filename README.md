@@ -106,8 +106,28 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   error or panic with no stop requested is reported as service-specific exit
   code 1. Call `ready` promptly: no wait hint or checkpoint is sent, and Stop
   fails before `ready`.
-- `Install` over an existing event source of the same name fails and rolls
-  back, leaving that source intact.
+- `Install` over an existing event source of the same name ADOPTS it when its
+  registry values are exactly the ones `Install` writes (`CustomSource` 1,
+  `EventMessageFile` `%SystemRoot%\System32\EventCreate.exe`, `TypesSupported`
+  7, no other value, no subkey): `sc.exe delete`, or an `Uninstall` that failed
+  halfway, leaves such a source behind. Any difference makes `Install` fail,
+  naming it, with the source untouched. A rollback removes the source only if
+  this `Install` created it. `Uninstall` of a service that is already gone
+  fails with `ErrNotInstalled` and does not delete the source (it cannot be
+  proven to be ours; the next `Install` adopts it).
+- `Uninstall` and `Stop` on a service already in STOP_PENDING wait for STOPPED
+  (within their timeout) instead of failing: the SCM refuses the stop control
+  there with ERROR_SERVICE_CANNOT_ACCEPT_CTRL (1061), now the error
+  `Uninstall` and `Stop` see in any other state that refuses the control. On
+  timeout they return `ErrTimeout` naming the state and never delete the
+  service.
+- A recovered handler panic is returned by `Run` with its stack (`svc: handler
+  panicked: <value>` and the goroutine trace). The SCM sees a stop with exit
+  code 1, not a crash: the recovery actions run for it only with the non-crash
+  flag, which `CrashOnly` leaves unset.
+- `DefaultSDDL` is the exported DACL `Install` applies when `Config.SDDL` is
+  empty (the SCM's own default is different: it also lets Power Users start and
+  stop).
 - `Exe` and `Args` containing `%` are refused (the SCM may expand environment
   variables; inferred, not verified); `Exe` is at most 1024 bytes and 1024
   characters and has no alternate-data-stream colon.

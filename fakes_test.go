@@ -71,6 +71,7 @@ type fakeManager struct {
 	created   spec
 	openRight right
 	opened    string
+	adopted   bool // RegisterEventSource adopts an existing source
 }
 
 func (m *fakeManager) rec(name string) error {
@@ -93,7 +94,10 @@ func (m *fakeManager) Open(name string, r right) (service, error) {
 	}
 	return m.svc, nil
 }
-func (m *fakeManager) RegisterEventSource(string) error   { return m.rec("Register") }
+func (m *fakeManager) RegisterEventSource(string) (bool, error) {
+	err := m.rec("Register")
+	return !m.adopted && err == nil, err
+}
 func (m *fakeManager) UnregisterEventSource(string) error { return m.rec("Unregister") }
 func (m *fakeManager) Close() error                       { return m.rec("MgrClose") }
 
