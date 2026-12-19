@@ -27,8 +27,20 @@ import (
 // the Service Control Manager asks the service to stop or the system to shut
 // down (or, in console mode, on Ctrl+C); the handler must then return. ready
 // reports SERVICE_RUNNING and may be called any number of times; a handler
-// that never calls it leaves the service in START_PENDING. A non-nil error
-// other than the cancellation is reported to the SCM as a failure.
+// that never calls it leaves the service in START_PENDING. Call it promptly:
+// no wait hint or checkpoint is sent, and the SCM refuses Stop before ready.
+//
+// After a requested stop (Stop, Shutdown, or Ctrl+C in console mode) Run
+// returns nil when the handler returns nil or an error that is
+// [context.Canceled] (and no joined error is in its chain); any other result,
+// including a panic recovered as an error, is returned by Run as is. In that
+// case the SCM is still told exit code 0, so recovery actions never restart a
+// service the operator stopped. A handler that returns an error or panics with
+// no stop requested is reported to the SCM as a service-specific exit code 1.
+// Whether the SCM then restarts it depends on the failure-actions flag, which
+// Microsoft documents as taking effect at the next system start: on a freshly
+// installed service the restart may not happen until Windows is rebooted
+// (crashes are covered by the recovery actions themselves).
 type Handler func(ctx context.Context, ready func()) error
 
 // Errors returned by this package; match them with [errors.Is].

@@ -194,7 +194,7 @@ const (
 	genericWrite   = 0x40000000
 
 	// privilegedRights also holds the generic and file-generic rights whose
-	// mapping contains one of the four bits; refusing them is conservative.
+	// mapping contains one of the five bits; refusing them is conservative.
 	privilegedRights = serviceChangeConfig | serviceStop | deleteRight | writeDAC | writeOwner |
 		genericAll | genericExecute | genericWrite
 )
@@ -295,9 +295,11 @@ func rightsMask(s string) (uint32, bool) {
 // ValidateSDDL checks a service-object DACL in SDDL. Only a "D:" component is
 // accepted (no owner, group or SACL), with the flags P, AR and AI and
 // access-allowed or access-denied ACEs of six fields without object GUIDs. It
-// also refuses a DACL that has no effective Allow ACE (non-empty mask, not
-// inherit-only) for Administrators (BA) or SYSTEM (SY), or that puts a Deny ACE
-// before it, which could lock every administrator out, and any Allow ACE that grants
+// also refuses a DACL whose effective Allow ACEs (not inherit-only) for
+// Administrators (BA) and SYSTEM (SY) do not add up, after generic mapping, to
+// at least WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG, SERVICE_STOP and
+// SERVICE_QUERY_STATUS, or that puts a Deny ACE before the first of them, which
+// could lock every administrator out, and any Allow ACE that grants
 // SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (directly or
 // through a generic right) to another SID: no option hands SCM rights to a
 // non-administrator. On Windows, Install additionally
@@ -329,53 +331,99 @@ func ValidateSDDL(s string) error {
 	if !strings.HasSuffix(aces, ")") {
 		return invalidf("SDDL ACE list is not parenthesised")
 	}
-	admin := false
+	var granted uint32 // rights the administrators' effective Allow ACEs add up to
 	for _, ace := range strings.Split(aces[1:len(aces)-1], ")(") {
-		allowsAdmin, err := validateACE(ace)
+		g, err := validateACE(ace)
 		if err != nil {
 			return err
 		}
-		if allowsAdmin {
-			admin = true
-		} else if !admin && strings.HasPrefix(ace, "D;") {
-			// A Deny ACE evaluated before the administrators' Allow ACE may
-			// match them (for instance Everyone) and lock them out.
+		if g != 0 {
+			granted |= g
+		} else if granted&adminMustKeep != adminMustKeep && strings.HasPrefix(ace, "D;") {
+			// A Deny ACE evaluated before the administrators' Allow ACEs
+			// have granted every right they must keep may match them (for
+			// instance Everyone) and lock them out.
 			return invalidf("SDDL ACE %q: a Deny ACE must follow the Allow ACE of Administrators or SYSTEM", ace)
 		}
 	}
-	if !admin {
-		return invalidf("SDDL must allow Administrators (BA) or SYSTEM (SY)")
+	if granted&adminMustKeep != adminMustKeep {
+		return invalidf("SDDL must allow Administrators (BA) or SYSTEM (SY), together, at least " +
+			"WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG, SERVICE_STOP and SERVICE_QUERY_STATUS")
 	}
 	return nil
 }
 
-// validateACE checks "type;flags;rights;;;sid" and reports whether it is an
+// validateACE checks "type;flags;rights;;;sid" and returns the rights it grants
+// to administrators (generic rights mapped), zero when it is not an
 // Allow ACE for BA or SY.
-func validateACE(ace string) (bool, error) {
+func validateACE(ace string) (uint32, error) {
 	f := strings.Split(ace, ";")
 	if len(f) != 6 || f[3] != "" || f[4] != "" {
-		return false, invalidf("SDDL ACE %q is not type;flags;rights;;;sid", ace)
+		return 0, invalidf("SDDL ACE %q is not type;flags;rights;;;sid", ace)
 	}
 	if f[0] != "A" && f[0] != "D" {
-		return false, invalidf("SDDL ACE %q: type must be A or D", ace)
+		return 0, invalidf("SDDL ACE %q: type must be A or D", ace)
 	}
 	if !eatCodes(f[1], sddlACEFlg) {
-		return false, invalidf("SDDL ACE %q: unknown ACE flags", ace)
+		return 0, invalidf("SDDL ACE %q: unknown ACE flags", ace)
 	}
 	mask, ok := rightsMask(f[2])
 	if !ok {
-		return false, invalidf("SDDL ACE %q: unknown rights", ace)
+		return 0, invalidf("SDDL ACE %q: unknown rights", ace)
 	}
 	if !validSID(f[5]) {
-		return false, invalidf("SDDL ACE %q: unknown SID", ace)
+		return 0, invalidf("SDDL ACE %q: unknown SID", ace)
 	}
 	isAdmin := inList(adminSIDs, f[5])
 	if f[0] == "A" && !isAdmin && mask&privilegedRights != 0 {
-		return false, invalidf("SDDL ACE %q: only Administrators and SYSTEM may be granted "+
+		return 0, invalidf("SDDL ACE %q: only Administrators and SYSTEM may be granted "+
 			"SERVICE_CHANGE_CONFIG, SERVICE_STOP, DELETE, WRITE_DAC or WRITE_OWNER (or a generic right containing them)", ace)
 	}
-	// An effective grant: not inherit-only, and not an empty mask.
-	return f[0] == "A" && isAdmin && mask != 0 && !hasFlag(f[1], "IO"), nil
+	// An effective grant: an Allow ACE of an administrator that is not
+	// inherit-only. Its rights are returned with the generic ones mapped.
+	if f[0] == "A" && isAdmin && !hasFlag(f[1], "IO") {
+		return mapGeneric(mask), nil
+	}
+	return 0, nil
+}
+
+// Service-specific rights and the generic mapping, from Microsoft's "Service
+// Security and Access Rights".
+const (
+	serviceQueryConfig  = 0x0001
+	serviceQueryStatus  = 0x0004
+	serviceEnumDeps     = 0x0008
+	serviceStart        = 0x0010
+	servicePauseCont    = 0x0040
+	serviceInterrogate  = 0x0080
+	serviceUserDefined  = 0x0100
+	readControl         = 0x00020000
+	serviceAllAccess    = 0x000F01FF
+	genericRead         = 0x80000000
+	adminMustKeep       = writeDAC | deleteRight | serviceChangeConfig | serviceStop | serviceQueryStatus
+	genericReadMapped   = readControl | serviceQueryConfig | serviceQueryStatus | serviceInterrogate | serviceEnumDeps
+	genericWriteMapped  = readControl | serviceChangeConfig
+	genericExecMapped   = readControl | serviceStart | serviceStop | servicePauseCont | serviceUserDefined
+	genericBitsToRemove = genericRead | genericWrite | genericExecute | genericAll
+)
+
+// mapGeneric replaces the generic bits of mask by the service-specific rights
+// they stand for.
+func mapGeneric(mask uint32) uint32 {
+	out := mask &^ genericBitsToRemove
+	if mask&genericAll != 0 {
+		out |= serviceAllAccess
+	}
+	if mask&genericRead != 0 {
+		out |= genericReadMapped
+	}
+	if mask&genericWrite != 0 {
+		out |= genericWriteMapped
+	}
+	if mask&genericExecute != 0 {
+		out |= genericExecMapped
+	}
+	return out
 }
 
 // spec is a validated, fully defaulted Config.

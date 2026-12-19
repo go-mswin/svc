@@ -83,6 +83,12 @@ func mapCode(code uint32, err error) error {
 
 // Install installs the service described by c. It validates c first and
 // refuses on any problem. A failure after creation deletes the service again.
+// If an event source of the same name already exists, Install fails and rolls
+// back, leaving that source intact.
+//
+// The failure-actions flag it sets (so that a handler returning an error is
+// restarted) takes effect at the next system start, per Microsoft: on a freshly
+// installed service such a restart may not happen until Windows is rebooted.
 func Install(c Config) error {
 	s, err := c.resolve()
 	if err != nil {

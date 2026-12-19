@@ -68,10 +68,9 @@ func (a *adapter) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 		}
 		s <- svc.Status{State: svc.State(st), Accepts: acc}
 	}
-	if a.err = execute(a.h, reqs, report); a.err != nil {
-		return true, 1 // service-specific exit code 1 on failure
-	}
-	return false, 0
+	stopped, err := execute(a.h, reqs, report)
+	a.err = err
+	return exitCode(stopped, err)
 }
 
 func platformRun(name string, h Handler) error {

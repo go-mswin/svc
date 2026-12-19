@@ -8,9 +8,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
 )
+
+// exe is execute without the stopped flag.
+func exe(h Handler, reqs <-chan ctrl, report func(State)) error {
+	_, err := execute(h, reqs, report)
+	return err
+}
 
 // recorder collects reported states; execute reports from one goroutine.
 type recorder struct {
@@ -43,7 +50,7 @@ func TestExecuteStop(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rec, reqs := newRecorder(), make(chan ctrl)
 			errc := make(chan error, 1)
-			go func() { errc <- execute(waitHandler, reqs, rec.report) }()
+			go func() { errc <- exe(waitHandler, reqs, rec.report) }()
 			<-rec.running
 			reqs <- ctrlInterrogate
 			send(reqs)
@@ -66,7 +73,7 @@ func TestExecuteInterrogateWhilePending(t *testing.T) {
 		return nil
 	}
 	errc := make(chan error, 1)
-	go func() { errc <- execute(h, reqs, rec.report) }()
+	go func() { errc <- exe(h, reqs, rec.report) }()
 	reqs <- ctrlInterrogate
 	close(release)
 	if err := <-errc; err != nil {
@@ -79,11 +86,11 @@ func TestExecuteInterrogateWhilePending(t *testing.T) {
 
 func TestExecuteHandlerEndsEarly(t *testing.T) {
 	rec := newRecorder()
-	err := execute(func(context.Context, func()) error { return errBoom }, make(chan ctrl), rec.report)
+	err := exe(func(context.Context, func()) error { return errBoom }, make(chan ctrl), rec.report)
 	if !errors.Is(err, errBoom) {
 		t.Errorf("got %v", err)
 	}
-	if err := execute(func(context.Context, func()) error { return nil }, make(chan ctrl), newRecorder().report); err != nil {
+	if err := exe(func(context.Context, func()) error { return nil }, make(chan ctrl), newRecorder().report); err != nil {
 		t.Errorf("clean early return: %v", err)
 	}
 }
@@ -96,7 +103,7 @@ func TestExecuteHandlerErrorOnStop(t *testing.T) {
 		return errBoom
 	}
 	errc := make(chan error, 1)
-	go func() { errc <- execute(h, reqs, rec.report) }()
+	go func() { errc <- exe(h, reqs, rec.report) }()
 	<-rec.running
 	reqs <- ctrlStop
 	if err := <-errc; !errors.Is(err, errBoom) {
@@ -104,49 +111,110 @@ func TestExecuteHandlerErrorOnStop(t *testing.T) {
 	}
 }
 
-func TestExecuteJoinedCancelIsNotHidden(t *testing.T) {
-	rec, reqs := newRecorder(), make(chan ctrl)
-	h := func(ctx context.Context, ready func()) error {
-		ready()
-		<-ctx.Done()
-		return errors.Join(context.Canceled, errBoom)
-	}
-	errc := make(chan error, 1)
-	go func() { errc <- execute(h, reqs, rec.report) }()
-	<-rec.running
-	reqs <- ctrlStop
-	if err := <-errc; !errors.Is(err, errBoom) {
-		t.Errorf("joined error hidden: %v", err)
-	}
-	// Wrapped and joined bare cancellations stay clean.
-	rec, reqs = newRecorder(), make(chan ctrl)
-	h = func(ctx context.Context, ready func()) error {
-		ready()
-		<-ctx.Done()
-		return errors.Join(fmt.Errorf("w: %w", context.Canceled), context.Canceled)
-	}
-	go func() { errc <- execute(h, reqs, rec.report) }()
-	<-rec.running
-	reqs <- ctrlStop
-	if err := <-errc; err != nil {
-		t.Errorf("bare cancellations: %v", err)
+// nilUnwrap is a real error whose Unwrap yields nil; emptyMulti has an empty
+// multi-error Unwrap. Neither is a cancellation.
+type nilUnwrap struct{}
+
+func (nilUnwrap) Error() string { return "database corrupt" }
+func (nilUnwrap) Unwrap() error { return nil }
+
+type emptyMulti struct{}
+
+func (emptyMulti) Error() string   { return "empty multi" }
+func (emptyMulti) Unwrap() []error { return nil }
+
+// isCanceled matches through an Is method, as a cancelled DialContext error does.
+type isCanceled struct{}
+
+func (isCanceled) Error() string        { return "operation was canceled" }
+func (isCanceled) Is(target error) bool { return target == context.Canceled }
+
+// TestExitCodes is the whole table: what Run returns and what the SCM is told.
+func TestExitCodes(t *testing.T) {
+	panics := func(context.Context, func()) error { panic("oops") }
+	for _, tc := range []struct {
+		name     string
+		stop     bool // a stop is requested before the handler returns
+		ret      error
+		panics   bool
+		wantErr  func(error) bool
+		specific bool
+		code     uint32
+	}{
+		{name: "own nil", ret: nil, wantErr: isNil},
+		{name: "own error", ret: errBoom, wantErr: is(errBoom), specific: true, code: 1},
+		{name: "own panic", panics: true, wantErr: panicErr, specific: true, code: 1},
+		{name: "own Canceled", ret: context.Canceled, wantErr: is(context.Canceled), specific: true, code: 1},
+		{name: "stop nil", stop: true, wantErr: isNil},
+		{name: "stop Canceled", stop: true, ret: context.Canceled, wantErr: isNil},
+		{name: "stop wrapped Canceled", stop: true, ret: fmt.Errorf("w: %w", context.Canceled), wantErr: isNil},
+		{name: "stop Is-Canceled", stop: true, ret: isCanceled{}, wantErr: isNil},
+		{name: "stop joined Canceled+real", stop: true, ret: errors.Join(context.Canceled, errBoom), wantErr: is(errBoom)},
+		{name: "stop joined Canceled only", stop: true, ret: errors.Join(context.Canceled), wantErr: is(context.Canceled)},
+		{name: "stop wrapped joined", stop: true, ret: fmt.Errorf("w: %w", errors.Join(context.Canceled, errBoom)), wantErr: is(errBoom)},
+		{name: "stop real", stop: true, ret: errBoom, wantErr: is(errBoom)},
+		{name: "stop ErrServerClosed", stop: true, ret: http.ErrServerClosed, wantErr: is(http.ErrServerClosed)},
+		{name: "stop nil-unwrap", stop: true, ret: nilUnwrap{}, wantErr: is(nilUnwrap{})},
+		{name: "stop nil %w", stop: true, ret: fmt.Errorf("flush failed: %w", nil), wantErr: notNil},
+		{name: "stop empty multi", stop: true, ret: emptyMulti{}, wantErr: is(emptyMulti{})},
+		{name: "stop panic", stop: true, panics: true, wantErr: panicErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, reqs := newRecorder(), make(chan ctrl)
+			h := func(ctx context.Context, ready func()) error {
+				if tc.panics {
+					if tc.stop {
+						ready()
+						<-ctx.Done()
+					}
+					return panics(ctx, ready)
+				}
+				if tc.stop {
+					ready()
+					<-ctx.Done()
+				}
+				return tc.ret
+			}
+			type result struct {
+				stopped bool
+				err     error
+			}
+			res := make(chan result, 1)
+			go func() {
+				s, err := execute(h, reqs, rec.report)
+				res <- result{s, err}
+			}()
+			if tc.stop {
+				<-rec.running
+				reqs <- ctrlStop
+			}
+			r := <-res
+			if r.stopped != tc.stop || !tc.wantErr(r.err) {
+				t.Errorf("stopped=%v err=%v", r.stopped, r.err)
+			}
+			specific, code := exitCode(r.stopped, r.err)
+			if specific != tc.specific || code != tc.code {
+				t.Errorf("exit (%v, %d), want (%v, %d)", specific, code, tc.specific, tc.code)
+			}
+		})
 	}
 }
 
-func TestOnlyCanceled(t *testing.T) {
-	if !onlyCanceled(nil) || !onlyCanceled(context.Canceled) {
-		t.Error("nil and Canceled are clean")
-	}
-	if onlyCanceled(errBoom) || onlyCanceled(errors.Join(context.Canceled, errBoom)) ||
-		onlyCanceled(fmt.Errorf("%w", errBoom)) {
-		t.Error("a real error must count")
-	}
+func isNil(err error) bool  { return err == nil }
+func notNil(err error) bool { return err != nil }
+func is(target error) func(error) bool {
+	return func(err error) bool { return errors.Is(err, target) }
+}
+func panicErr(err error) bool {
+	return err != nil && err.Error() == "svc: handler panicked: oops"
 }
 
-func TestExecutePanic(t *testing.T) {
-	err := execute(func(context.Context, func()) error { panic("oops") }, make(chan ctrl), newRecorder().report)
-	if err == nil || !errors.Is(err, err) || err.Error() != "svc: handler panicked: oops" {
-		t.Errorf("got %v", err)
+func TestHasMulti(t *testing.T) {
+	if hasMulti(nil) || hasMulti(errBoom) || hasMulti(fmt.Errorf("%w", errBoom)) {
+		t.Error("no multi-error here")
+	}
+	if !hasMulti(errors.Join(errBoom)) || !hasMulti(fmt.Errorf("%w", errors.Join(errBoom))) {
+		t.Error("multi-error missed")
 	}
 }
 
@@ -212,6 +280,16 @@ func TestRunConsole(t *testing.T) {
 	}
 	if err := Run("demo", hj); !errors.Is(err, errBoom) {
 		t.Errorf("joined: %v", err)
+	}
+	// Ctrl+C plus an error whose Unwrap hides nothing: returned as is.
+	hn := func(ctx context.Context, ready func()) error {
+		ready()
+		cancel()
+		<-ctx.Done()
+		return nilUnwrap{}
+	}
+	if err := Run("demo", hn); err == nil {
+		t.Error("nil-unwrap error swallowed after Ctrl+C")
 	}
 	// A Canceled error that Ctrl+C did not cause is not hidden.
 	err := Run("demo", func(context.Context, func()) error { return context.Canceled })

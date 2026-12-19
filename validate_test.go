@@ -95,7 +95,7 @@ func TestValidateSDDL(t *testing.T) {
 		DefaultSDDL,
 		"D:(A;;GA;;;BA)",
 		"D:PAI(A;CIOI;0x1F01FF;;;S-1-5-18)",
-		"D:ARP(A;;GRGX;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPDTLOCRRC;;;AU)",
+		"D:ARP(A;;GRGXGWSDWD;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPDTLOCRRC;;;AU)",
 		"D:(A;;0xA9c;;;S-1-5-80-123-456)(A;;GA;;;BA)",
 		"D:(A;;GA;;;BA)(D;;WDWO;;;WD)(A;;GR;;;S-1-1-0)",
 		"D:(A;;GA;;;S-1-5-32-544)",
@@ -134,6 +134,31 @@ func TestValidateSDDL(t *testing.T) {
 	for _, s := range []string{"D:(A;;0x00000001;;;BU)(A;;GA;;;BA)", "D:(A;;0x0;;;BU)(A;;GA;;;BA)"} {
 		if err := ValidateSDDL(s); err != nil {
 			t.Errorf("%q is valid: %v", s, err)
+		}
+	}
+}
+
+// The administrators must keep enough rights to repair and remove the service.
+func TestSDDLAdminMinimumRights(t *testing.T) {
+	for _, s := range []string{
+		"D:(A;;LC;;;BA)",
+		"D:(A;;LC;;;BA)(D;;GA;;;WD)(A;;GA;;;BA)",
+		// One of the five missing in each.
+		"D:(A;;DCWPLC;;;BA)", "D:(A;;SDDCWPLC;;;BA)", "D:(A;;WDSDWPLC;;;BA)",
+		"D:(A;;WDSDDCLC;;;BA)", "D:(A;;WDSDDCWP;;;BA)",
+		// Inherit-only grants do not count.
+		"D:(A;IO;GA;;;BA)(A;;LC;;;BA)",
+	} {
+		refused(t, s, ValidateSDDL(s))
+	}
+	for _, s := range []string{
+		"D:(A;;DCWP;;;BA)(A;;SDWDLC;;;SY)",
+		"D:(A;;GRGXGWSDWD;;;BA)",
+		"D:(A;;FA;;;BA)",
+		"D:(A;;GA;;;SY)",
+	} {
+		if err := ValidateSDDL(s); err != nil {
+			t.Errorf("%q: %v", s, err)
 		}
 	}
 }

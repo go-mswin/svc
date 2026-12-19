@@ -38,7 +38,10 @@ Specifically unverified:
   password (documented to work for virtual accounts, not tried here);
 - that a handler that errors or panics is restarted: the package sets the
   failure-actions-on-non-crash-failures flag, which Microsoft documents as taking
-  effect the next time the system is started; the restart itself was not seen;
+  effect the next time the system is started, so on a freshly installed
+  service a handler that returns an error may not be restarted until Windows has
+  been rebooted (crashes are covered by the recovery actions themselves); the
+  restart itself was not seen;
 - `SetServiceObjectSecurity` (called through a lazy `advapi32` proc, since
   x/sys has no wrapper) and `ChangeServiceConfig2` level 6 (required
   privileges, same reason);
@@ -75,9 +78,19 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   refused, because such a right is a path to LocalSystem or removes the service.
   Read rights stay allowed. SERVICE_START, SERVICE_PAUSE_CONTINUE and
   SERVICE_USER_DEFINED_CONTROL are not refused when spelled directly (they are
-  refused through GX/FX, which also carry STOP). A Deny ACE placed before the
-  first effective administrator Allow ACE is refused, as is an administrator ACE
-  that is inherit-only or has a zero mask.
+  refused through GX/FX, which also carry STOP). Administrators and SYSTEM must
+  keep, after generic mapping and possibly across several effective (not
+  inherit-only) Allow ACEs, at least WRITE_DAC, DELETE, SERVICE_CHANGE_CONFIG,
+  SERVICE_STOP and SERVICE_QUERY_STATUS. A Deny ACE placed before they have
+  gained all of them is refused (a safe, conservative rule).
+- Stop semantics: after a requested stop the SCM is always told exit code 0
+  (so recovery never restarts a service the operator stopped) and `Run` still
+  returns the handler's error, except `nil` or a bare `context.Canceled`. An
+  error or panic with no stop requested is reported as service-specific exit
+  code 1. Call `ready` promptly: no wait hint or checkpoint is sent, and Stop
+  fails before `ready`.
+- `Install` over an existing event source of the same name fails and rolls
+  back, leaving that source intact.
 - `Exe` and `Args` containing `%` are refused (the SCM may expand environment
   variables; inferred, not verified); `Exe` is at most 1024 bytes and 1024
   characters and has no alternate-data-stream colon.

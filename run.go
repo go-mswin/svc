@@ -6,6 +6,7 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -41,31 +42,54 @@ func callHandler(ctx context.Context, h Handler, ready func()) (err error) {
 	return h(ctx, ready)
 }
 
-// onlyCanceled reports whether err is context.Canceled, possibly wrapped, and
-// nothing else: an error joined with Canceled is a real failure and is kept.
-func onlyCanceled(err error) bool {
-	switch e := err.(type) {
-	case nil:
-		return true
-	case interface{ Unwrap() []error }:
-		for _, c := range e.Unwrap() {
-			if !onlyCanceled(c) {
-				return false
-			}
+// hasMulti reports whether a multi-error (an Unwrap() []error) occurs in the
+// chain of err.
+func hasMulti(err error) bool {
+	for err != nil {
+		switch e := err.(type) {
+		case interface{ Unwrap() []error }:
+			return true
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		default:
+			return false
 		}
-		return true
-	case interface{ Unwrap() error }:
-		return onlyCanceled(e.Unwrap())
 	}
-	return err == context.Canceled
+	return false
+}
+
+// afterStop is the error Run returns once a stop was requested (Stop,
+// Shutdown or Ctrl+C): nil when the handler returned nil or only reported the
+// cancellation (errors.Is(err, context.Canceled), which a cancelled DialContext
+// error satisfies through its Is method) with no multi-error in its chain.
+// Everything else is returned as is: an error joined with Canceled, an error
+// whose Unwrap yields nil, http.ErrServerClosed, a panic.
+func afterStop(err error) error {
+	if err == nil || (errors.Is(err, context.Canceled) && !hasMulti(err)) {
+		return nil
+	}
+	return err
+}
+
+// exitCode is the exit status reported to the SCM when the service stops. A
+// requested stop always reports (false, 0), whatever the handler returned, so
+// that the recovery actions never restart a service an operator stopped; the
+// error still comes back from Run. A handler that returns an error or panics
+// on its own reports service-specific exit code 1.
+func exitCode(stopped bool, err error) (specific bool, code uint32) {
+	if err != nil && !stopped {
+		return true, 1
+	}
+	return false, 0
 }
 
 // execute is the service state machine, free of any Windows type. It reports
 // START_PENDING, runs the handler, reports RUNNING once the handler calls
 // ready, answers interrogations, and on Stop, Shutdown or a closed request
 // channel reports STOP_PENDING, cancels the context and waits for the handler.
-// A handler that returns on its own ends the service with its error.
-func execute(h Handler, reqs <-chan ctrl, report func(State)) error {
+// A handler that returns on its own ends the service with its error. stopped
+// tells whether a stop was requested.
+func execute(h Handler, reqs <-chan ctrl, report func(State)) (stopped bool, err error) {
 	report(StartPending)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -89,12 +113,9 @@ func execute(h Handler, reqs <-chan ctrl, report func(State)) error {
 			}
 			report(StopPending)
 			cancel()
-			if err := <-done; !onlyCanceled(err) {
-				return err
-			}
-			return nil
+			return true, afterStop(<-done)
 		case err := <-done:
-			return err
+			return false, err
 		}
 	}
 }
@@ -104,8 +125,8 @@ func runConsole(h Handler) error {
 	ctx, cancel := consoleContext()
 	defer cancel()
 	err := callHandler(ctx, h, func() {})
-	if ctx.Err() != nil && err != nil && onlyCanceled(err) {
-		return nil
+	if ctx.Err() != nil {
+		return afterStop(err)
 	}
 	return err
 }
