@@ -115,12 +115,14 @@ func TestValidateSDDL(t *testing.T) {
 		"D:" + strings.Repeat("(A;;GA;;;BA)", 400),
 		// Each guard of the parser, with a valid administrator ACE beside it so
 		// that only the guard under test can refuse.
-		"(A;;GA;;;BA)", "D:(A;ZZ;GA;;;SY)(A;;GA;;;BA)", "D:(A;;GA;;;ZZ)(A;;GA;;;BA)",
-		"D:(X;;GA;;;SY)(A;;GA;;;BA)", "D:(A;;0x12345678;;;WD)(A;;GA;;;BA)",
-		"D:(A;;GA;;;S-1-)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-/)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-:)(A;;GA;;;BA)",
-		"D:(A;;GA;;;5-18)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-12345678901)(A;;GA;;;BA)",
-		"D:(A;;GA;;;S-1-5-)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-1x)(A;;GA;;;BA)",
-		"D:(A;;GA;;;S-1-5-1234567890)(A;;GA;;;S-1-12345678901)",
+		// (Read-only rights GR: a refusal must come from the guard, not from the
+		// privileged-rights rule.)
+		"(A;;GA;;;BA)", "D:(A;ZZ;GR;;;SY)(A;;GA;;;BA)", "D:(A;;GR;;;ZZ)(A;;GA;;;BA)",
+		"D:(X;;GR;;;SY)(A;;GA;;;BA)", "D:(A;;0x000000001;;;WD)(A;;GA;;;BA)", "D:(A;;0x+1;;;WD)(A;;GA;;;BA)",
+		"D:(A;;GR;;;S-1-)(A;;GA;;;BA)", "D:(A;;GR;;;S-1-5-/)(A;;GA;;;BA)", "D:(A;;GR;;;S-1-5-:)(A;;GA;;;BA)",
+		"D:(A;;GR;;;5-18)(A;;GA;;;BA)", "D:(A;;GR;;;S-1-12345678901)(A;;GA;;;BA)",
+		"D:(A;;GR;;;S-1-5-)(A;;GA;;;BA)", "D:(A;;GR;;;S-1-5-1x)(A;;GA;;;BA)",
+		"D:(A;;GR;;;S-1-5-1234567890)(A;;GR;;;S-1-12345678901)(A;;GA;;;BA)",
 	} {
 		refused(t, s, ValidateSDDL(s))
 	}
