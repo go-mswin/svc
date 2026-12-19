@@ -118,10 +118,12 @@ func withRunSeams(t *testing.T) {
 
 func TestRunRefuses(t *testing.T) {
 	withRunSeams(t)
-	refused(t, "name", Run("a b", waitHandler))
+	// An immediate handler: were the name check gone, Run would return nil
+	// (a failure) instead of blocking in console mode (a hang).
+	refused(t, "name", Run("a b", func(context.Context, func()) error { return nil }))
 	refused(t, "nil", Run("demo", nil))
 	isService = func() (bool, error) { return false, errBoom }
-	if err := Run("demo", waitHandler); !errors.Is(err, errBoom) {
+	if err := Run("demo", func(context.Context, func()) error { return nil }); !errors.Is(err, errBoom) {
 		t.Errorf("got %v", err)
 	}
 }
@@ -131,7 +133,9 @@ func TestRunUnderSCM(t *testing.T) {
 	isService = func() (bool, error) { return true, nil }
 	var gotName string
 	runService = func(name string, h Handler) error { gotName = name; return errBoom }
-	if err := Run("demo", waitHandler); !errors.Is(err, errBoom) || gotName != "demo" {
+	// Immediate handler: were the SCM branch skipped, console mode would
+	// return nil here (a failure) rather than block (a hang).
+	if err := Run("demo", func(context.Context, func()) error { return nil }); !errors.Is(err, errBoom) || gotName != "demo" {
 		t.Errorf("got %v, %q", err, gotName)
 	}
 }

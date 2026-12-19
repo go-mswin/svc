@@ -6,6 +6,7 @@ package svc
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -69,9 +70,6 @@ func validateText(what, s string, max int) error {
 // no UNC or device prefix, no "." or ".." segment, no empty segment, none of
 // the characters " < > | * ?, no control character.
 func ValidateExe(p string) error {
-	if len(p) > maxExe {
-		return invalidf("executable path is longer than %d bytes", maxExe)
-	}
 	if err := validateText("executable path", p, maxExe); err != nil {
 		return err
 	}
@@ -165,11 +163,41 @@ func multiString(names []string) []uint16 {
 var (
 	sddlAliases = strings.Fields(`AN AO AU BA BG BO BU CA CG CO CY DA DC DD DG DU EA ED HI IU LA
 LG LS LU LW ME MP MU NO NS NU OW PA PO PS PU RC RD RE RO RS RU SA SI SO SU SY UD WD WR`)
-	sddlRights = strings.Fields(`GA GR GW GX RC SD WD WO RP WP CC DC LC SW LO DT CR FA FR FW FX`)
 	sddlACEFlg = strings.Fields(`CI OI NP IO ID`)
 	// adminSIDs: Administrators and SYSTEM, by alias and by well-known SID.
 	adminSIDs = []string{"BA", "SY", "S-1-5-32-544", "S-1-5-18"}
 )
+
+// Access-mask bits that let a principal reconfigure or stop a service, or
+// rewrite its security: SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC and
+// WRITE_OWNER. A service that runs as LocalSystem is a path to LocalSystem for
+// whoever holds any of them, so only Administrators and SYSTEM may.
+const (
+	serviceChangeConfig = 0x00000002
+	serviceStop         = 0x00000020
+	writeDAC            = 0x00040000
+	writeOwner          = 0x00080000
+
+	genericAll     = 0x10000000
+	genericExecute = 0x20000000
+	genericWrite   = 0x40000000
+
+	// privilegedRights also holds the generic and file-generic rights whose
+	// mapping contains one of the four bits; refusing them is conservative.
+	privilegedRights = serviceChangeConfig | serviceStop | writeDAC | writeOwner |
+		genericAll | genericExecute | genericWrite
+)
+
+// rightMasks maps the SDDL right codes to their access masks. For a service
+// object CC..CR are the SERVICE_* specific rights (DC is CHANGE_CONFIG, WP is
+// STOP); FA, FR, FW and FX are the file-generic masks.
+var rightMasks = map[string]uint32{
+	"GA": genericAll, "GR": 0x80000000, "GW": genericWrite, "GX": genericExecute,
+	"RC": 0x00020000, "SD": 0x00010000, "WD": writeDAC, "WO": writeOwner,
+	"CC": 0x1, "DC": 0x2, "LC": 0x4, "SW": 0x8, "RP": 0x10, "WP": 0x20,
+	"DT": 0x40, "LO": 0x80, "CR": 0x100,
+	"FA": 0x1F01FF, "FR": 0x120089, "FW": 0x120116, "FX": 0x1200A0,
+}
 
 func inList(list []string, s string) bool {
 	for _, x := range list {
@@ -219,27 +247,37 @@ func validSID(s string) bool {
 	return true
 }
 
-func validRights(s string) bool {
+// rightsMask parses an SDDL rights field, "0x" hex or two-letter codes.
+func rightsMask(s string) (uint32, bool) {
 	if hex, ok := strings.CutPrefix(s, "0x"); ok {
-		if hex == "" || len(hex) > 8 {
-			return false
-		}
-		for i := 0; i < len(hex); i++ {
-			c := hex[i]
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-				return false
-			}
-		}
-		return true
+		v, err := strconv.ParseUint(hex, 16, 32)
+		return uint32(v), err == nil && len(hex) <= 8
 	}
-	return s != "" && eatCodes(s, sddlRights)
+	if s == "" {
+		return 0, false
+	}
+	var m uint32
+	for ; s != ""; s = s[2:] {
+		if len(s) < 2 {
+			return 0, false
+		}
+		v, ok := rightMasks[s[:2]]
+		if !ok {
+			return 0, false
+		}
+		m |= v
+	}
+	return m, true
 }
 
 // ValidateSDDL checks a service-object DACL in SDDL. Only a "D:" component is
 // accepted (no owner, group or SACL), with the flags P, AR and AI and
 // access-allowed or access-denied ACEs of six fields without object GUIDs. It
 // also refuses a DACL that does not allow Administrators (BA) or SYSTEM (SY),
-// which would lock every administrator out. On Windows, Install additionally
+// which would lock every administrator out, and any Allow ACE that grants
+// SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (directly or
+// through a generic right) to another SID: no option hands SCM rights to a
+// non-administrator. On Windows, Install additionally
 // parses the string with ConvertStringSecurityDescriptorToSecurityDescriptor.
 func ValidateSDDL(s string) error {
 	if len(s) > maxSDDL {
@@ -295,13 +333,19 @@ func validateACE(ace string) (bool, error) {
 	if !eatCodes(f[1], sddlACEFlg) {
 		return false, invalidf("SDDL ACE %q: unknown ACE flags", ace)
 	}
-	if !validRights(f[2]) {
+	mask, ok := rightsMask(f[2])
+	if !ok {
 		return false, invalidf("SDDL ACE %q: unknown rights", ace)
 	}
 	if !validSID(f[5]) {
 		return false, invalidf("SDDL ACE %q: unknown SID", ace)
 	}
-	return f[0] == "A" && inList(adminSIDs, f[5]), nil
+	isAdmin := inList(adminSIDs, f[5])
+	if f[0] == "A" && !isAdmin && mask&privilegedRights != 0 {
+		return false, invalidf("SDDL ACE %q: only Administrators and SYSTEM may be granted "+
+			"SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (or a generic right containing them)", ace)
+	}
+	return f[0] == "A" && isAdmin, nil
 }
 
 // spec is a validated, fully defaulted Config.

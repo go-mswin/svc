@@ -95,8 +95,9 @@ func TestValidateSDDL(t *testing.T) {
 		DefaultSDDL,
 		"D:(A;;GA;;;BA)",
 		"D:PAI(A;CIOI;0x1F01FF;;;S-1-5-18)",
-		"D:ARP(A;;GRGX;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPWPDTLOCRRC;;;AU)",
-		"D:(A;;0xAbC;;;S-1-5-80-123-456)(A;;GA;;;BA)",
+		"D:ARP(A;;GRGX;;;SY)(D;;WD;;;BU)(A;;CCLCSWRPDTLOCRRC;;;AU)",
+		"D:(A;;0xA9c;;;S-1-5-80-123-456)(A;;GA;;;BA)",
+		"D:(A;;GA;;;BA)(D;;WDWO;;;WD)(A;;GR;;;S-1-1-0)",
 		"D:(A;;GA;;;S-1-5-32-544)",
 	} {
 		if err := ValidateSDDL(s); err != nil {
@@ -112,8 +113,60 @@ func TestValidateSDDL(t *testing.T) {
 		"D:(A;;GA;;;ZZ)", "D:(A;;GA;;;S-2-1)", "D:(A;;GA;;;S-1-x)", "D:(A;;GA;;;S-1-)",
 		"D:(A;;GA;;;S-1-12345678901)", "D:(A;;GA;;;WD)", "D:(D;;GA;;;BA)", "D:(A;;GA;;;BU)(D;;GA;;;SY)",
 		"D:" + strings.Repeat("(A;;GA;;;BA)", 400),
+		// Each guard of the parser, with a valid administrator ACE beside it so
+		// that only the guard under test can refuse.
+		"(A;;GA;;;BA)", "D:(A;ZZ;GA;;;SY)(A;;GA;;;BA)", "D:(A;;GA;;;ZZ)(A;;GA;;;BA)",
+		"D:(X;;GA;;;SY)(A;;GA;;;BA)", "D:(A;;0x12345678;;;WD)(A;;GA;;;BA)",
+		"D:(A;;GA;;;S-1-)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-/)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-:)(A;;GA;;;BA)",
+		"D:(A;;GA;;;5-18)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-12345678901)(A;;GA;;;BA)",
+		"D:(A;;GA;;;S-1-5-)(A;;GA;;;BA)", "D:(A;;GA;;;S-1-5-1x)(A;;GA;;;BA)",
+		"D:(A;;GA;;;S-1-5-1234567890)(A;;GA;;;S-1-12345678901)",
 	} {
 		refused(t, s, ValidateSDDL(s))
+	}
+	for _, sid := range []string{"S-1-5-1234567890", "S-1-5-0", "S-1-5-9"} {
+		if err := ValidateSDDL("D:(A;;GR;;;" + sid + ")(A;;GA;;;BA)"); err != nil {
+			t.Errorf("%s is valid: %v", sid, err)
+		}
+	}
+	for _, s := range []string{"D:(A;;0x00000001;;;BU)(A;;GA;;;BA)", "D:(A;;0x0;;;BU)(A;;GA;;;BA)"} {
+		if err := ValidateSDDL(s); err != nil {
+			t.Errorf("%q is valid: %v", s, err)
+		}
+	}
+}
+
+func TestValidateExeLength(t *testing.T) {
+	refused(t, "long", ValidateExe(`C:\`+strings.Repeat("a", maxExe)+".exe"))
+}
+
+// TestSDDLRefusesSCMRightsForOthers: no DACL may grant SERVICE_CHANGE_CONFIG,
+// SERVICE_STOP, WRITE_DAC or WRITE_OWNER to a SID other than Administrators
+// and SYSTEM, whichever way the right is spelled.
+func TestSDDLRefusesSCMRightsForOthers(t *testing.T) {
+	grants := []string{
+		"DC", "WP", "WD", "WO", "GA", "GW", "GX", "FA", "FW", "FX", // codes
+		"0x2", "0x20", "0x40000", "0x80000", "0x10000000", "0x000F01FF", // masks
+		"CCDC", "RPWP",
+	}
+	for _, sid := range []string{"BU", "WD", "AU", "LA", "S-1-5-21-1-2-3-1001", "S-1-5-32-545"} {
+		for _, g := range grants {
+			s := "D:(A;;GA;;;BA)(A;;" + g + ";;;" + sid + ")"
+			err := ValidateSDDL(s)
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "only Administrators and SYSTEM") {
+				t.Errorf("%q: got %v", s, err)
+			}
+		}
+	}
+	// Administrators and SYSTEM keep them; Deny ACEs and harmless rights pass.
+	for _, s := range []string{
+		"D:(A;;GA;;;BA)(A;;DCWPWDWO;;;SY)(A;;0x80000;;;S-1-5-18)(A;;WD;;;S-1-5-32-544)",
+		"D:(A;;GA;;;BA)(D;;DCWPWDWOGA;;;BU)",
+		"D:(A;;GA;;;BA)(A;;CCLCSWRPDTLOCRRCSDGR;;;BU)(A;;FR;;;AU)(A;;0x0;;;WD)",
+	} {
+		if err := ValidateSDDL(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
 	}
 }
 

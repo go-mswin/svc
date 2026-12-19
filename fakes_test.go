@@ -104,7 +104,14 @@ func install(t *testing.T) (*fakeManager, *fakeService) {
 		}
 		return fm, nil
 	}
-	sleep = func(d time.Duration) { clock = clock.Add(d) }
+	polls := 0
+	sleep = func(d time.Duration) {
+		// A poll loop that lost its deadline must fail, not hang.
+		if polls++; polls > 10000 {
+			panic("svc test: poll loop has no deadline")
+		}
+		clock = clock.Add(d)
+	}
 	now = func() time.Time { return clock }
 	t.Cleanup(func() { openManager, sleep, now = oldOpen, oldSleep, oldNow })
 	return fm, fs

@@ -15,6 +15,13 @@ err := svc.Run("MyService", func(ctx context.Context, ready func()) error {
 })
 ```
 
+Consumers: svd (go-supervise/supervisor, Windows port P3), the claimward
+helper, go-authn/fidobroker.
+
+Scope: a thin SCM layer only: the dispatcher, install with a secure DACL, the
+event log. No process supervision and no restart logic beyond the SCM's own
+recovery actions; that belongs to the consumer (svd).
+
 ## Honest status
 
 **Nothing in this repository has yet run on a real Windows host.** The Windows
@@ -58,7 +65,11 @@ Off Windows every operation returns `ErrUnsupported`. Errors are sentinels
   naming it explicitly.
 - Recovery: restart after 5 s, restart after 30 s, then nothing; reset period 24 h.
 - DACL: `D:P(A;;GA;;;BA)(A;;GA;;;SY)` (Administrators and SYSTEM full control,
-  nobody else). An SDDL that would lock out both is refused.
+  nobody else). An SDDL that would lock out both is refused. No option grants
+  SCM rights to a non-administrator: an Allow ACE giving any other SID
+  SERVICE_CHANGE_CONFIG, SERVICE_STOP, WRITE_DAC or WRITE_OWNER (directly,
+  by hex mask, or through GA/GW/GX/FA/FW/FX, which contain them) is refused,
+  because such a right is a path to LocalSystem. Read-only rights stay allowed.
 - Optional: `RequiredPrivileges`, restricted service SID, `DelayedAutoStart`.
 
 ### Validation
