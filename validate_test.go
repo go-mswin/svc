@@ -156,6 +156,18 @@ func TestValidatePercentAndStream(t *testing.T) {
 	refused(t, "percent arg", ValidateArgs([]string{"%PATH%"}))
 }
 
+// The rights field of a non-administrator ACE is parsed on its own: an empty
+// or unknown code must be refused there, not only beside a failing ACE.
+func TestSDDLRefusesBadRightsBesideValidAdmin(t *testing.T) {
+	for _, s := range []string{
+		"D:(A;;GA;;;BA)(A;;;;;BU)",
+		"D:(A;;GA;;;BA)(A;;ZZ;;;BU)",
+		"D:(A;;GA;;;BA)(A;;GRZZ;;;BU)",
+	} {
+		refused(t, s, ValidateSDDL(s))
+	}
+}
+
 func TestHasFlag(t *testing.T) {
 	if !hasFlag("CIIO", "IO") || hasFlag("CIOI", "IO") || hasFlag("", "IO") {
 		t.Error("hasFlag")
