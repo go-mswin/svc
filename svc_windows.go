@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -139,8 +140,52 @@ func (m *winManager) Create(s spec) (service, error) {
 	return &winService{sv}, nil
 }
 
+// RegisterEventSource does what eventlog.InstallAsEventCreate does (same key,
+// same values), but through registerSource, so that a key this call created is
+// removed again when a value write fails, and a key that existed is never
+// touched.
 func (m *winManager) RegisterEventSource(name string) error {
-	return eventlog.InstallAsEventCreate(name, eventlog.Error|eventlog.Warning|eventlog.Info)
+	const (
+		parent  = `SYSTEM\CurrentControlSet\Services\EventLog\Application`
+		msgFile = `%SystemRoot%\System32\EventCreate.exe`
+	)
+	appkey, err := registry.OpenKey(registry.LOCAL_MACHINE, parent, registry.CREATE_SUB_KEY)
+	if err != nil {
+		return err
+	}
+	defer appkey.Close()
+	var sk registry.Key
+	defer func() {
+		if sk != 0 {
+			sk.Close()
+		}
+	}()
+	// The parent is opened with CREATE_SUB_KEY only, as x/sys does: RegDeleteKey
+	// documents that the access rights of its hKey do not affect the delete
+	// (the subkey is opened with DELETE).
+	return registerSource(name,
+		func() (bool, error) {
+			k, existed, err := registry.CreateKey(appkey, name, registry.SET_VALUE)
+			if err == nil {
+				sk = k
+			}
+			return existed, err
+		},
+		func() error {
+			if err := sk.SetDWordValue("CustomSource", 1); err != nil {
+				return err
+			}
+			if err := sk.SetExpandStringValue("EventMessageFile", msgFile); err != nil {
+				return err
+			}
+			return sk.SetDWordValue("TypesSupported", eventlog.Error|eventlog.Warning|eventlog.Info)
+		},
+		func() error {
+			sk.Close()
+			sk = 0
+			return registry.DeleteKey(appkey, name)
+		},
+	)
 }
 
 func (m *winManager) UnregisterEventSource(name string) error { return eventlog.Remove(name) }

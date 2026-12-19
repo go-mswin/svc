@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v0.1.1
+
+- The event source created by `Install` is removed again when a later value
+  write fails; an existing source is never touched, and the refusal names it.
+  The registry parent key is opened with CREATE_SUB_KEY only. README and comment
+  corrections (SYSTEM alone suffices for the administrator minimum, panics need
+  the non-crash flag, reboot condition). Fuzz oracles cover `%`, the stream
+  colon and a leading Deny.
+
+## v0.1.0 (2026-12-19)
+
 - First implementation: `Run`, `Install`, `Uninstall`, `Start`, `Stop`,
   `Status`, event-log `slog.Handler`, validators. Not yet run on a real
   Windows host.

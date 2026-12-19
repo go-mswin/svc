@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -310,6 +311,41 @@ func TestMapCode(t *testing.T) {
 	}
 	if got := mapCode(1, base); got != base {
 		t.Errorf("unmapped code changed the error: %v", got)
+	}
+}
+
+// A key this call created is removed when a value write fails; a key that
+// existed is never written to nor removed.
+func TestRegisterSource(t *testing.T) {
+	errCreate, errWrite, errRemove := errors.New("create"), errors.New("write"), errors.New("remove")
+	run := func(existed bool, cErr, wErr, rErr error) (err error, calls []string) {
+		err = registerSource("src1",
+			func() (bool, error) { calls = append(calls, "create"); return existed, cErr },
+			func() error { calls = append(calls, "write"); return wErr },
+			func() error { calls = append(calls, "remove"); return rErr },
+		)
+		return err, calls
+	}
+	same := func(got, want []string) bool { return reflect.DeepEqual(got, want) }
+
+	if err, c := run(false, nil, nil, nil); err != nil || !same(c, []string{"create", "write"}) {
+		t.Errorf("success: %v %v", err, c)
+	}
+	// We created the key, a write failed: the key is removed, both errors kept.
+	err, c := run(false, nil, errWrite, errRemove)
+	if !errors.Is(err, errWrite) || !errors.Is(err, errRemove) || !same(c, []string{"create", "write", "remove"}) {
+		t.Errorf("write failure: %v %v", err, c)
+	}
+	if err, c := run(false, nil, errWrite, nil); !errors.Is(err, errWrite) || !same(c, []string{"create", "write", "remove"}) {
+		t.Errorf("write failure, clean remove: %v %v", err, c)
+	}
+	// The key existed: refused, neither written nor removed.
+	if err, c := run(true, nil, nil, nil); err == nil || !strings.Contains(err.Error(), `"src1"`) || !same(c, []string{"create"}) {
+		t.Errorf("existing key: %v %v", err, c)
+	}
+	// Creation failed: nothing to write or remove.
+	if err, c := run(false, errCreate, nil, nil); !errors.Is(err, errCreate) || !same(c, []string{"create"}) {
+		t.Errorf("create failure: %v %v", err, c)
 	}
 }
 
